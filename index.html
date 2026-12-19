@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Dark Alley</title>
-<meta name="claude:search" content="Dark Alley is a personal safety prototype that listens for secret code phrases and threatening words, raises a threat level in stages, records a rolling audio or dash cam buffer, and sends simulated alerts to trusted contacts. It has a big status dial, a Ride Mode camera view, contacts and phrase setup, and an incident log. Similar to a panic button or safety watchdog app.">
+<meta name="claude:search" content="Dark Alley is a personal safety prototype that listens for secret code phrases and threatening words, raises a threat level in stages, reads voice tone, watches the camera with on-device video AI, records a rolling video buffer stamped with a summary, and sends simulated alerts to trusted contacts. It has a big status dial, a camera mode view, check-ins, contacts and phrase setup, and an incident log. Similar to a panic button or safety watchdog app.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0d1014">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -97,6 +97,7 @@ video{width:100%;aspect-ratio:3/4;max-height:60vh;object-fit:cover;background:#0
 .chips button{background:#232934;color:var(--ink);border:1px solid var(--line);border-radius:99px;font:14px inherit;min-height:40px;padding:0 12px}
 .clip{display:flex;flex-direction:column;gap:6px;padding:10px 0;border-bottom:1px solid var(--line)}
 .clip audio,.clip video{width:100%}
+.clip video{aspect-ratio:auto;object-fit:contain;max-height:70vh}
 .warn{background:#2b1f0b;border:1px solid #5a4314;color:#ffd98a;border-radius:12px;padding:10px 12px;font-size:14px;margin:0 0 12px}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
@@ -114,6 +115,7 @@ video{width:100%;aspect-ratio:3/4;max-height:60vh;object-fit:cover;background:#0
   <div id="envWarn"></div>
   <div class="dial" id="dial">
     <div class="row" style="margin-bottom:14px"><span class="pill" id="monPill">Monitor off</span><span class="pill fit" id="recPill" hidden>Recording</span></div>
+    <span class="pill" id="tonePill" hidden style="margin:-6px 0 12px">Voice tone: calm</span>
     <div class="lvl"><b id="lvlNum">0</b><div><span id="lvlName">All clear</span><small id="lvlDesc">Turn on the monitor before a ride or a walk.</small></div></div>
     <div class="steps" id="steps"><i></i><i></i><i></i><i></i></div>
     <div class="steplbl"><span>Clear</span><span>Tension</span><span>Alert</span><span>Dispatch</span></div>
@@ -146,19 +148,20 @@ video{width:100%;aspect-ratio:3/4;max-height:60vh;object-fit:cover;background:#0
 
 <!-- RIDE -->
 <section id="v-ride">
-  <h2>Ride Mode</h2>
-  <p class="note">Mount your phone and point a camera at the cabin. It keeps only the last few minutes, so it never fills your storage. If the threat level rises, that footage is kept and backed up.</p>
+  <h2>Camera mode</h2>
+  <p class="note">For a ride, mount your phone facing the cabin like a dash cam. For a walk, hold it with the back camera facing ahead. It keeps only the last few minutes, so it never fills your storage, and video AI watches for danger. If the threat level rises, the footage is kept, with the summary, place and time stamped on it.</p>
   <div class="camwrap">
     <video id="cam" playsinline muted></video>
     <span class="pill" id="camPill">Camera off</span>
     <span class="pill buf" id="bufPill" hidden></span>
+    <span class="pill" id="visPill" hidden style="position:absolute;bottom:10px;left:10px;top:auto"></span>
   </div>
-  <button class="big" id="rideBtn">Start Ride Mode</button>
+  <button class="big" id="rideBtn">Start camera</button>
   <div class="row" style="margin-top:10px">
     <button class="btn ghost" id="flipBtn">Switch camera</button>
     <button class="btn ghost" id="saveBufBtn" disabled>Save last clip</button>
   </div>
-  <p class="note">Ride Mode also turns on the listening monitor, so code phrases and threat detection keep working.</p>
+  <p class="note">The camera also turns on the listening monitor, so code phrases, voice tone and threat phrases keep working. Keep the app open on screen: iPhones pause the camera when you switch apps.</p>
 </section>
 
 <!-- CONTACTS -->
@@ -208,7 +211,8 @@ video{width:100%;aspect-ratio:3/4;max-height:60vh;object-fit:cover;background:#0
   <h2>Settings and log</h2>
   <div class="card">
     <div class="toggle"><div><span>Announce recording</span><small>Says out loud that the ride is being recorded when the monitor starts.</small></div><input type="checkbox" id="sAnnounce"></div>
-    <div class="toggle"><div><span>Listen for shouting</span><small>A long, loud burst of sound raises the threat level.</small></div><input type="checkbox" id="sShout"></div>
+    <div class="toggle"><div><span>Read tone of voice</span><small>Tells calm from agitated voices on the phone itself. A calm "put the phone down" counts half; an angry one counts extra. A few seconds of raised, agitated voices raises the level on its own.</small></div><input type="checkbox" id="sShout"></div>
+    <div class="toggle"><div><span>Watch the video for danger</span><small>Video AI on the phone looks for knives, bats, and someone rushing at the camera. It can't spot guns yet.</small></div><input type="checkbox" id="sVision"></div>
     <div class="toggle"><div><span>Discreet mode</span><small>Code phrases act silently. The screen keeps showing all clear.</small></div><input type="checkbox" id="sDiscreet"></div>
     <label for="sAnnText">Announcement</label><input id="sAnnText" autocomplete="off">
     <div class="row">
@@ -241,7 +245,7 @@ video{width:100%;aspect-ratio:3/4;max-height:60vh;object-fit:cover;background:#0
 
 <nav id="nav">
   <button data-v="monitor" aria-current="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5z"/></svg>Monitor</button>
-  <button data-v="ride"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="m16 10 6-3v10l-6-3"/></svg>Ride</button>
+  <button data-v="ride"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="m16 10 6-3v10l-6-3"/></svg>Camera</button>
   <button data-v="contacts"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="8" r="4"/><path d="M2 21c0-4 3-6 7-6s7 2 7 6M17 11a3 3 0 1 0 0-6M22 20c0-3-2-5-5-5"/></svg>Contacts</button>
   <button data-v="phrases"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a8 8 0 0 1-12 7l-5 1 1-4a8 8 0 1 1 16-4z"/></svg>Phrases</button>
   <button data-v="log"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1.3l2-1.6-2-3.4-2.4 1a7 7 0 0 0-2.2-1.3L14 3h-4l-.4 2.4a7 7 0 0 0-2.2 1.3l-2.4-1-2 3.4 2 1.6a7 7 0 0 0 0 2.6l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 2.2 1.3L10 21h4l.4-2.4a7 7 0 0 0 2.2-1.3l2.4 1 2-3.4-2-1.6c.1-.4.1-.9.1-1.3z"/></svg>Settings</button>

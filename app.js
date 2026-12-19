@@ -17,17 +17,25 @@ const DEFAULTS = {
     ['drop the phone',3],['drop your phone',3],['put the phone down',3],['hands up',3],['put your hands up',3],
     ['dont move',3],['empty your pockets',3],['give me your',2],['give me the',2],['get out of the car',2],
     ['ill kill you',3],['i will kill you',3],['ill shoot',3],['gun',2],['knife',2],['nobody has to get hurt',3],
-    ['get off me',3],['leave me alone',2],['where are you taking me',2],['let me out',2],['help',2],['shut up',1],['stop',1]
+    ['get off me',3],['please dont hurt me',3],['dont hurt me',3],['please stop',2],['let me go',3],['im scared',2],['no no no',2],['somebody help',3],['leave me alone',2],['where are you taking me',2],['let me out',2],['help',2],['shut up',1],['stop',1]
   ].map(([phrase, w]) => ({ phrase, w })),
   announce: true,
   announceText: 'For everyone’s safety, this ride is being recorded.',
   shout: true,
   discreet: true,
   cancelSec: 10,
-  bufSec: 120
+  bufSec: 120,
+  vision: true
 };
 let S;
 try { S = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('da.v1') || '{}')); } catch { S = { ...DEFAULTS }; }
+// add distress phrases for people whose phrases were saved before they existed
+if (!S.v2) {
+  const have = new Set(S.threats.map(t => norm(t.phrase)));
+  DEFAULTS.threats.forEach(t => { if (!have.has(norm(t.phrase))) S.threats.push({ ...t }); });
+  S.v2 = true;
+  try { localStorage.setItem('da.v1', JSON.stringify(S)); } catch {}
+}
 const save = () => { try { localStorage.setItem('da.v1', JSON.stringify(S)); } catch {} };
 
 /* ---------- log ---------- */
@@ -148,7 +156,7 @@ const LV = [
   { name: 'Alert', desc: 'Your trusted contacts have been texted.', c: 'var(--l2)' },
   { name: 'Emergency', desc: 'Emergency dispatch requested (simulated).', c: 'var(--l3)' }
 ];
-const ST = { listening: false, level: 0, shown: 0, score: 0, lastThreat: 0, hits: [], incident: null, alerted: false, dispatched: false, countdown: null };
+const ST = { lines: [], listening: false, level: 0, shown: 0, score: 0, lastThreat: 0, hits: [], incident: null, alerted: false, dispatched: false, countdown: null };
 const thresholds = [0, 1, 4, 7];
 
 function renderDial() {
@@ -169,15 +177,15 @@ function classify() {
   const t = ST.hits.join(' ');
   if (/gun|shoot|knife/.test(t)) return 'Possible armed robbery or weapon';
   if (/taking me|let me out/.test(t)) return 'Possible kidnapping';
-  if (/get off me|leave me alone/.test(t)) return 'Possible assault';
+  if (/get off me|leave me alone|hurt me|let me go|scared|please stop/.test(t)) return 'Possible assault';
   if (/phone|hands up|pockets|give me|dont move/.test(t)) return 'Possible robbery';
   if (/shout/.test(t)) return 'Loud argument';
   return 'Unknown threat';
 }
 
-function addThreat(w, reason) {
-  ST.score += w; ST.lastThreat = Date.now(); ST.hits.push(reason);
-  log('threat', `Heard “${reason}” (+${w}). Threat score ${ST.score}.`);
+function addThreat(w, reason, note = '') {
+  ST.score = Math.round((ST.score + w) * 10) / 10; ST.lastThreat = Date.now(); ST.hits.push(reason);
+  log('threat', `Heard “${reason}”${note} (+${w}). Threat score ${ST.score}.`);
   let n = 0; thresholds.forEach((th, i) => { if (ST.score >= th) n = i; });
   if (n > ST.level) raise(n, { silent: false, why: reason });
 }
@@ -201,11 +209,11 @@ async function startIncident(why) {
   ST.incident = 'Incident ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   ST.hits = ST.hits.length ? ST.hits : [why];
   log('threat', `Level 1: tension (${why}). Recording started.`);
-  if (videoRec && videoRec.on) { videoRec.lock(ST.incident + ' · dash cam'); }
+  if (videoRec && videoRec.on) { videoRec.lock(ST.incident + ' · camera video'); }
   else {
     const s = await getMic(); if (!s) { log('info', 'Microphone recording is not available here, so nothing was recorded.'); return; }
-    if (!audioRec || !audioRec.on) { audioRec = new Rolling(s, 'audio', renderDial); audioRec.start(); }
-    audioRec.lock(ST.incident + ' · audio');
+    if (!audioRec || !audioRec.on) { audioRec = new Rolling(composed(null, s), 'video', renderDial); audioRec.start(); }
+    audioRec.lock(ST.incident + ' · audio + summary video');
   }
   renderDial();
 }
@@ -231,6 +239,7 @@ function startCountdown() {
 function stopCountdown() { clearInterval(ST.countdown); ST.countdown = null; $('cd').classList.remove('on'); }
 
 function where() {
+  if (LOC.c && Date.now() - LOC.t < 60000) return Promise.resolve(LOC.c);
   return new Promise(res => {
     if (!navigator.geolocation) return res(null);
     navigator.geolocation.getCurrentPosition(p => res(p.coords), () => res(null), { enableHighAccuracy: true, timeout: 6000, maximumAge: 30000 });
@@ -265,7 +274,7 @@ function resetAll(how) {
   if (wasAlerted) S.contacts.forEach(k => log('cancel', `SIMULATED text to ${k.name}: “False alarm, I’m safe now.”`));
   for (const k in recent) delete recent[k];
   ST.level = ST.shown = 0; ST.score = 0; ST.hits = []; ST.alerted = ST.dispatched = ST.released = false; ST.incident = null;
-  if (audioRec) { audioRec.unlock(); if (!videoRec || !videoRec.on) { audioRec.stop(); audioRec = null; } }
+  if (audioRec) { audioRec.unlock(); if (!videoRec || !videoRec.on) { audioRec.stop(); audioRec = null; stopComposer(); } }
   if (videoRec) videoRec.unlock();
   renderDial();
 }
@@ -282,6 +291,7 @@ function once(key) { const now = Date.now(); if (recent[key] && now - recent[key
 function hear(text, final) {
   const n = norm(text); if (n.trim() === '') return;
   $('heard').innerHTML = `Heard: <em>${esc(text)}</em>`;
+  if (final) { ST.lines.push(text.trim()); if (ST.lines.length > 3) ST.lines.shift(); }
   if (CI.ask && (n.includes(' im ok ') || n.includes(' i am ok ') || n.includes(' im okay ') || n.includes(norm(S.safeWord)))) { ciAnswer(true); return; }
   if (S.safeWord && n.includes(norm(S.safeWord)) && once('safe')) { resetAll('safe word'); return; }
   for (const c of S.codes) {
@@ -295,7 +305,11 @@ function hear(text, final) {
   // count each threat once; skip a phrase that sits inside a longer match ("hands up" in "put your hands up")
   const hits = S.threats.filter(t => n.includes(norm(t.phrase)));
   hits.filter(t => !hits.some(o => o !== t && norm(o.phrase).length > norm(t.phrase).length && norm(o.phrase).includes(norm(t.phrase))))
-    .forEach(t => { if (once('t:' + t.phrase)) addThreat(+t.w, t.phrase); });
+    .forEach(t => {
+      if (!once('t:' + t.phrase)) return;
+      const f = S.shout ? toneFactor() : 1, w = Math.round(+t.w * f * 10) / 10;
+      addThreat(w, t.phrase, f === 1 ? '' : ` in ${toneNow() === 'agitated' ? 'an' : 'a'} ${toneNow()} voice, so it counted ${f === 0.5 ? 'half' : 'extra'}`);
+    });
 }
 
 /* ---------- microphone + speech ---------- */
@@ -322,34 +336,74 @@ function startSpeech() {
   try { rec.start(); } catch {}
 }
 
-function startShout(stream) {
+/* ---------- tone of voice (runs on the phone, nothing is uploaded) ----------
+   Reads how loud, how high-pitched and how jumpy voices are compared with the
+   room's normal level. Raised, high, fast-changing voices read as agitated. */
+const TONE = { level: 0, label: 'calm', sim: null, simUntil: 0, hist: [], base: { rms: [], f0: [] }, agit: 0 };
+function toneNow() { return TONE.sim && Date.now() < TONE.simUntil ? TONE.sim : TONE.label; }
+function median(a) { if (!a.length) return 0; const b = [...a].sort((x, y) => x - y); return b[b.length >> 1]; }
+function pitchOf(buf, sr) {
+  // simple autocorrelation on every 2nd sample; returns Hz or 0 when no clear voice
+  const n = buf.length >> 1, x = new Float32Array(n); for (let i = 0; i < n; i++) x[i] = buf[i * 2];
+  const fs = sr / 2, minL = Math.floor(fs / 450), maxL = Math.min(n - 1, Math.floor(fs / 75));
+  let e = 0; for (let i = 0; i < n; i++) e += x[i] * x[i]; if (e < 1e-4) return 0;
+  let best = 0, lag = 0;
+  for (let l = minL; l <= maxL; l++) { let c = 0; for (let i = 0; i < n - l; i++) c += x[i] * x[i + l]; if (c > best) { best = c; lag = l; } }
+  return best / e > 0.45 && lag ? fs / lag : 0;
+}
+function startTone(stream) {
   if (!S.shout || !stream) return;
   try {
     actx = actx || new (window.AudioContext || window.webkitAudioContext)(); actx.resume();
-    const src = actx.createMediaStreamSource(stream), an = actx.createAnalyser(); an.fftSize = 1024; src.connect(an);
-    const buf = new Float32Array(an.fftSize); let loud = 0;
+    const src = actx.createMediaStreamSource(stream), an = actx.createAnalyser(); an.fftSize = 2048; src.connect(an); toneAn = an;
+    const buf = new Float32Array(an.fftSize);
     clearInterval(shoutTimer);
     shoutTimer = setInterval(() => {
       an.getFloatTimeDomainData(buf); let s = 0; for (const v of buf) s += v * v;
-      const rms = Math.sqrt(s / buf.length);
-      loud = rms > 0.22 ? loud + 1 : Math.max(0, loud - 1);
-      if (loud >= 12 && once('shout')) { loud = 0; addThreat(1, 'loud shouting'); }
+      const rms = Math.sqrt(s / buf.length), f0 = rms > 0.01 ? pitchOf(buf, actx.sampleRate) : 0;
+      // learn the room's normal level and the usual voice pitch, slowly
+      const B = TONE.base; B.rms.push(rms); if (B.rms.length > 600) B.rms.shift();
+      if (f0) { B.f0.push(f0); if (B.f0.length > 300) B.f0.shift(); }
+      TONE.hist.push({ rms, f0 }); if (TONE.hist.length > 20) TONE.hist.shift(); // last 2 seconds
+      const baseR = Math.max(0.005, median(B.rms)), baseF = median(B.f0) || 160;
+      const H = TONE.hist, voiced = H.filter(h => h.f0);
+      const loudDb = 20 * Math.log10(Math.max(1e-4, H.reduce((m, h) => m + h.rms, 0) / H.length) / baseR);
+      const pitchUp = voiced.length ? 12 * Math.log2(median(voiced.map(h => h.f0)) / baseF) : 0;
+      let jump = 0; for (let i = 1; i < voiced.length; i++) jump += Math.abs(12 * Math.log2(voiced[i].f0 / voiced[i - 1].f0));
+      jump = voiced.length > 1 ? jump / (voiced.length - 1) : 0;
+      const clamp = v => Math.max(0, Math.min(1, v));
+      const score = 0.45 * clamp((loudDb - 4) / 14) + 0.35 * clamp(pitchUp / 6) + 0.2 * clamp(jump / 3);
+      TONE.level = TONE.level * 0.85 + score * 0.15;
+      TONE.label = TONE.level > 0.55 ? 'agitated' : TONE.level > 0.3 ? 'tense' : 'calm';
+      // agitated voices for about 3 seconds raise the threat level on their own
+      TONE.agit = toneNow() === 'agitated' ? TONE.agit + 1 : Math.max(0, TONE.agit - 2);
+      if (TONE.agit >= 30 && once('shout')) { TONE.agit = 0; addThreat(1, 'agitated, raised voices'); }
+      renderTone();
     }, 100);
   } catch {}
 }
+function renderTone() {
+  const t = toneNow(), el = $('tonePill'); if (!el) return;
+  el.hidden = !(ST.listening || TONE.sim);
+  el.textContent = 'Voice tone: ' + t;
+  el.style.background = t === 'agitated' ? '#3a1418' : t === 'tense' ? '#3a2e10' : '#12301f';
+  el.style.color = t === 'agitated' ? '#ff8b95' : t === 'tense' ? '#ffd98a' : '#8fe3b5';
+}
+function toneFactor() { const t = toneNow(); return t === 'agitated' ? 1.5 : t === 'calm' ? 0.5 : 1; }
 
 async function startMonitor() {
   ST.listening = true; renderDial();
   if (S.announce) speak(S.announceText);
   try { wake = await navigator.wakeLock.request('screen'); } catch {}
   if (SR) startSpeech();
-  if (S.shout) startShout(await getMic());
+  try { if (navigator.geolocation && LOC.watch == null) LOC.watch = navigator.geolocation.watchPosition(p => { LOC.c = p.coords; LOC.t = Date.now(); }, () => {}, { enableHighAccuracy: true, maximumAge: 10000 }); } catch {}
+  if (S.shout) startTone(await getMic());
   log('info', SR ? 'Monitor started. Listening for phrases.' : 'Monitor started, but this browser cannot turn speech into text. Use the test box.');
 }
 function stopMonitor() {
   ST.listening = false;
   try { rec && rec.stop(); } catch {} rec = null;
-  clearInterval(shoutTimer);
+  clearInterval(shoutTimer); renderTone();
   if (micStream && !ST.level) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
   try { wake && wake.release(); } catch {} wake = null;
   log('info', 'Monitor stopped.');
@@ -358,6 +412,101 @@ function stopMonitor() {
 function speak(t) { try { const u = new SpeechSynthesisUtterance(t); u.rate = 1; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch {} }
 function vibrate(p) { try { navigator.vibrate && navigator.vibrate(p); } catch {} }
 
+/* ---------- incident video: one file with picture, sound, summary, place and time ----------
+   Everything is drawn onto a canvas (camera picture, or a dark card with a sound wave when
+   there's no camera), the summary is burned in, and the microphone sound is added. That one
+   stream is what gets recorded, so every saved clip is a normal video file a monitoring
+   center could take. */
+const LOC = { c: null, t: 0, watch: null };
+let toneAn = null, comp = null;
+function composed(video, audioStream) {
+  stopComposer();
+  const cv = document.createElement('canvas');
+  if (!cv.captureStream) { log('info', 'This browser cannot build the summary video, so the raw recording is kept.'); return audioStream; }
+  cv.width = 720; cv.height = 1280;
+  const ctx = cv.getContext('2d'), wave = new Float32Array(1024);
+  const draw = () => {
+    let W = cv.width, H = cv.height;
+    if (video && video.videoWidth) {
+      const sc = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
+      const w = Math.round(video.videoWidth * sc), h = Math.round(video.videoHeight * sc);
+      if (w !== W || h !== H) { cv.width = W = w; cv.height = H = h; }
+      ctx.drawImage(video, 0, 0, W, H);
+    } else {
+      ctx.fillStyle = '#0d1014'; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#9aa3b1'; ctx.font = '600 30px -apple-system, sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('Audio recording · no camera', W / 2, H * 0.36);
+      if (toneAn) { toneAn.getFloatTimeDomainData(wave); ctx.strokeStyle = '#ff3b4e'; ctx.lineWidth = 4; ctx.beginPath(); for (let i = 0; i < wave.length; i += 4) { const x = i / wave.length * W, y = H * 0.45 + wave[i] * H * 0.18; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); } ctx.stroke(); }
+      ctx.textAlign = 'start';
+    }
+    const u = Math.max(18, Math.round(Math.min(W, H) / 26)), pad = u;
+    const lvC = ['#3ecf8e', '#f2c94c', '#ff8a3d', '#ff3b4e'][ST.level];
+    ctx.fillStyle = 'rgba(0,0,0,.62)'; ctx.fillRect(0, 0, W, u * 2.6);
+    ctx.fillStyle = '#fff'; ctx.font = `700 ${u}px -apple-system, sans-serif`; ctx.fillText('DARK ALLEY · TEST', pad, u * 1.65);
+    ctx.textAlign = 'end'; ctx.font = `500 ${u * 0.85}px -apple-system, sans-serif`; ctx.fillText(new Date().toLocaleString(), W - pad, u * 1.65); ctx.textAlign = 'start';
+    const c = LOC.c;
+    const rows = [
+      [`Level ${ST.level}: ${LV[ST.level].name}`, lvC, 700],
+      [`Summary: ${ST.level ? classify() : 'No threat'}`, '#fff', 600],
+      [`Voice tone: ${toneNow()}${VIS.text ? ' · Camera sees: ' + VIS.text : ''}`, '#fff', 500],
+      [`Location: ${c ? c.latitude.toFixed(5) + ', ' + c.longitude.toFixed(5) + ' (±' + Math.round(c.accuracy) + ' m)' : 'unavailable'}`, '#fff', 500],
+      ...ST.lines.slice(-2).map(l => [`Heard: “${l.length > 48 ? l.slice(0, 47) + '…' : l}”`, '#cfd5de', 400])
+    ];
+    const lh = u * 1.35, bh = rows.length * lh + u;
+    ctx.fillStyle = 'rgba(0,0,0,.66)'; ctx.fillRect(0, H - bh, W, bh);
+    ctx.fillStyle = lvC; ctx.fillRect(0, H - bh, u * 0.35, bh);
+    rows.forEach(([t, col, wt], i) => { ctx.fillStyle = col; ctx.font = `${wt} ${u * 0.9}px -apple-system, sans-serif`; ctx.fillText(t, pad, H - bh + u * 0.6 + lh * (i + 0.75)); });
+  };
+  draw();
+  const out = cv.captureStream(15);
+  (audioStream ? audioStream.getAudioTracks() : []).forEach(t => out.addTrack(t));
+  comp = { timer: setInterval(draw, 1000 / 15), out };
+  return out;
+}
+function stopComposer() { if (comp) { clearInterval(comp.timer); comp.out.getVideoTracks().forEach(t => t.stop()); comp = null; } }
+
+/* ---------- video AI: watches the camera for danger ----------
+   Uses a small object-detection model (COCO-SSD) that runs on the phone. It can see people,
+   knives and bats, and notices someone coming at the camera fast. It cannot recognise guns:
+   that needs a custom-trained model later. */
+const VIS = { det: null, timer: null, hist: [], text: '' };
+const TF_URL = 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js';
+const COCO_URL = 'https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js';
+function loadScript(src) { return new Promise((res, rej) => { if (document.querySelector(`script[src="${src}"]`)) return res(); const sc = document.createElement('script'); sc.src = src; sc.onload = res; sc.onerror = () => rej(new Error('could not load ' + src)); document.head.appendChild(sc); }); }
+function visPill(t) { const el = $('visPill'); el.hidden = !t; el.textContent = t; }
+async function startVision(video) {
+  if (!S.vision) return;
+  try {
+    visPill('Video AI loading…');
+    if (!VIS.det) { await loadScript(TF_URL); await loadScript(COCO_URL); VIS.det = await window.cocoSsd.load({ base: 'lite_mobilenet_v2' }); }
+    if (!rideStream) return;
+    log('info', 'Video AI is watching the camera.');
+    VIS.hist = []; clearInterval(VIS.timer);
+    let busy = false;
+    VIS.timer = setInterval(async () => {
+      if (busy || !video.videoWidth) return; busy = true;
+      try { seeFrame(await VIS.det.detect(video, 10, 0.5), video.videoWidth * video.videoHeight); } catch {}
+      busy = false;
+    }, 700);
+  } catch (e) { visPill('Video AI unavailable'); log('info', 'Video AI could not start: ' + e.message); }
+}
+function stopVision() { clearInterval(VIS.timer); VIS.timer = null; VIS.text = ''; visPill(''); }
+function seeFrame(preds, area) {
+  const people = preds.filter(p => p.class === 'person');
+  const weapons = preds.filter(p => ['knife', 'baseball bat', 'scissors'].includes(p.class));
+  const near = people.reduce((m, p) => Math.max(m, p.bbox[2] * p.bbox[3] / area), 0);
+  VIS.hist.push({ t: Date.now(), near }); VIS.hist = VIS.hist.filter(h => Date.now() - h.t < 3500);
+  weapons.forEach(w => { if (once('v:' + w.class)) addThreat(3, `${w.class} seen on camera`); });
+  const before = Math.min(...VIS.hist.map(h => h.near));
+  if (near > 0.35 && before < 0.12 && once('v:rush')) addThreat(2, 'someone rushing toward the camera');
+  if (people.length >= 3 && near > 0.15 && once('v:group')) addThreat(1, 'several people close by');
+  const parts = [];
+  if (people.length) parts.push(`${people.length} ${people.length === 1 ? 'person' : 'people'}`);
+  weapons.forEach(w => parts.push(w.class));
+  VIS.text = parts.length ? parts.join(', ') : 'nobody';
+  visPill(`Video AI: ${VIS.text}${weapons.length ? ' ⚠' : ''}`);
+}
+
 /* ---------- Ride Mode ---------- */
 let rideStream = null, facing = 'environment';
 async function startRide() {
@@ -365,21 +514,24 @@ async function startRide() {
     rideStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: true });
   } catch (e) { log('info', 'Camera was blocked: ' + e.message); $('camPill').textContent = 'Camera blocked'; return; }
   const v = $('cam'); v.srcObject = rideStream; try { await v.play(); } catch {}
-  videoRec = new Rolling(rideStream, 'video', renderBuf); videoRec.start();
-  if (ST.incident) videoRec.lock(ST.incident + ' · dash cam');
-  $('rideBtn').textContent = 'Stop Ride Mode'; $('saveBufBtn').disabled = false;
-  $('camPill').textContent = 'Dash cam on'; $('camPill').className = 'pill live';
-  log('info', 'Ride Mode started. Rolling dash cam buffer on.');
+  if (audioRec) { audioRec.stop(); audioRec = null; }
+  videoRec = new Rolling(composed(v, rideStream), 'video', renderBuf); videoRec.start();
+  if (ST.incident) videoRec.lock(ST.incident + ' · camera video');
+  $('rideBtn').textContent = 'Stop camera'; $('saveBufBtn').disabled = false;
+  $('camPill').textContent = 'Camera on'; $('camPill').className = 'pill live';
+  log('info', 'Camera mode started. Rolling video buffer on.');
+  startVision(v);
   if (!ST.listening) await startMonitor(); else if (S.announce) speak(S.announceText);
   renderBuf();
 }
 function stopRide() {
   if (videoRec) { videoRec.stop(); videoRec = null; }
+  stopComposer(); stopVision();
   if (rideStream) { rideStream.getTracks().forEach(t => t.stop()); rideStream = null; }
   $('cam').srcObject = null;
-  $('rideBtn').textContent = 'Start Ride Mode'; $('saveBufBtn').disabled = true;
+  $('rideBtn').textContent = 'Start camera'; $('saveBufBtn').disabled = true;
   $('camPill').textContent = 'Camera off'; $('camPill').className = 'pill'; $('bufPill').hidden = true;
-  log('info', 'Ride Mode stopped. Unsaved buffer discarded.');
+  log('info', 'Camera mode stopped. Unsaved buffer discarded.');
 }
 function renderBuf() {
   if (!videoRec) return;
@@ -389,7 +541,7 @@ function renderBuf() {
 }
 $('rideBtn').addEventListener('click', () => rideStream ? stopRide() : startRide());
 $('flipBtn').addEventListener('click', async () => { facing = facing === 'user' ? 'environment' : 'user'; if (rideStream) { stopRide(); await startRide(); } });
-$('saveBufBtn').addEventListener('click', () => { if (!videoRec) return; const n = videoRec.saveNow('Saved clip · dash cam'); log('info', `Saved the last ${n * 10 + 10} seconds of dash cam.`); });
+$('saveBufBtn').addEventListener('click', () => { if (!videoRec) return; const n = videoRec.saveNow('Saved clip · camera'); log('info', `Saved the last ${n * 10 + 10} seconds of dash cam.`); });
 
 /* ---------- monitor controls ---------- */
 $('monBtn').addEventListener('click', () => ST.listening ? stopMonitor() : startMonitor());
@@ -401,10 +553,11 @@ $('simGo').addEventListener('click', simSay);
 $('simText').addEventListener('keydown', e => { if (e.key === 'Enter') simSay(); });
 function renderChips() {
   const chips = ['Drop the phone', 'Put your hands up', 'Give me your wallet', 'I have a gun', ...S.codes.map(c => c.phrase), S.safeWord];
-  $('simChips').innerHTML = chips.map(c => `<button data-say="${esc(c)}">${esc(c)}</button>`).join('') + '<button data-say="__shout">Simulate shouting</button>';
+  $('simChips').innerHTML = chips.map(c => `<button data-say="${esc(c)}">${esc(c)}</button>`).join('') + '<button data-say="__shout">Simulate shouting</button><button data-say="__calm">Voice tone: calm</button><button data-say="__agitated">Voice tone: agitated</button>';
 }
 $('simChips').addEventListener('click', e => {
   const s = e.target.dataset.say; if (!s) return;
+  if (s === '__calm' || s === '__agitated') { TONE.sim = s.slice(2); TONE.simUntil = Date.now() + 30000; renderTone(); log('info', `Simulating ${TONE.sim === 'agitated' ? 'an' : 'a'} ${TONE.sim} voice for 30 seconds.`); setTimeout(renderTone, 30100); return; }
   if (s === '__shout') { if (once('shout')) addThreat(1, 'loud shouting'); scrollTo({ top: 0, behavior: 'smooth' }); return; }
   hear(s, true); scrollTo({ top: 0, behavior: 'smooth' });
 });
@@ -440,7 +593,7 @@ $('tAdd').addEventListener('click', () => { const p = $('tText').value.trim(); i
 $('safeWord').addEventListener('change', e => { const v = e.target.value.trim(); if (v) { S.safeWord = v; save(); renderChips(); } });
 
 /* ---------- settings ---------- */
-const binds = [['sAnnounce', 'announce', 'checked'], ['sShout', 'shout', 'checked'], ['sDiscreet', 'discreet', 'checked'], ['sAnnText', 'announceText', 'value'], ['sCancel', 'cancelSec', 'value'], ['sBuf', 'bufSec', 'value']];
+const binds = [['sAnnounce', 'announce', 'checked'], ['sShout', 'shout', 'checked'], ['sDiscreet', 'discreet', 'checked'], ['sVision', 'vision', 'checked'], ['sAnnText', 'announceText', 'value'], ['sCancel', 'cancelSec', 'value'], ['sBuf', 'bufSec', 'value']];
 binds.forEach(([id, key, prop]) => {
   $(id)[prop] = S[key];
   $(id).addEventListener('change', e => { const v = e.target[prop]; S[key] = prop === 'value' && /Sec$/.test(key) ? +v : v; save(); renderBuf(); });
