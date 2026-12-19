@@ -1,0 +1,6 @@
+{
+  "appId": "com.patrickandrews.darkalley",
+  "appName": "Dark Alley",
+  "webDir": "www",
+  "ios": { "contentInset": "never", "limitsNavigationsToAppBoundDomains": false }
+}

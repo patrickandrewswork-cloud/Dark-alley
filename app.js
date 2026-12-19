@@ -288,14 +288,17 @@ setInterval(() => {
 const recent = {};
 function once(key) { const now = Date.now(); if (recent[key] && now - recent[key] < 8000) return false; recent[key] = now; return true; }
 
-function hear(text, final) {
+// true if phrase p appears in n and ends after position `from` (so text we already checked doesn't fire twice)
+function hit(n, p, from) { let i = n.indexOf(p); while (i >= 0) { if (i + p.length > from) return true; i = n.indexOf(p, i + 1); } return false; }
+function hear(text, final, from = 0) {
   const n = norm(text); if (n.trim() === '') return;
-  $('heard').innerHTML = `Heard: <em>${esc(text)}</em>`;
+  const has = p => hit(n, p, from);
+  $('heard').innerHTML = `Heard: <em>${esc(text.length > 120 ? '…' + text.slice(-120) : text)}</em>`;
   if (final) { ST.lines.push(text.trim()); if (ST.lines.length > 3) ST.lines.shift(); }
-  if (CI.ask && (n.includes(' im ok ') || n.includes(' i am ok ') || n.includes(' im okay ') || n.includes(norm(S.safeWord)))) { ciAnswer(true); return; }
-  if (S.safeWord && n.includes(norm(S.safeWord)) && once('safe')) { resetAll('safe word'); return; }
+  if (CI.ask && (has(' im ok ') || has(' i am ok ') || has(' im okay ') || has(norm(S.safeWord)))) { ciAnswer(true); return; }
+  if (S.safeWord && has(norm(S.safeWord)) && once('safe')) { resetAll('safe word'); return; }
   for (const c of S.codes) {
-    if (n.includes(norm(c.phrase)) && once('code:' + c.phrase)) {
+    if (has(norm(c.phrase)) && once('code:' + c.phrase)) {
       log('code', `Code phrase for level ${c.level} heard. Acting quietly.`);
       ST.hits.push('code phrase');
       raise(+c.level, { silent: true, why: 'code phrase' });
@@ -303,7 +306,7 @@ function hear(text, final) {
     }
   }
   // count each threat once; skip a phrase that sits inside a longer match ("hands up" in "put your hands up")
-  const hits = S.threats.filter(t => n.includes(norm(t.phrase)));
+  const hits = S.threats.filter(t => has(norm(t.phrase)));
   hits.filter(t => !hits.some(o => o !== t && norm(o.phrase).length > norm(t.phrase).length && norm(o.phrase).includes(norm(t.phrase))))
     .forEach(t => {
       if (!once('t:' + t.phrase)) return;
@@ -313,7 +316,28 @@ function hear(text, final) {
 }
 
 /* ---------- microphone + speech ---------- */
-const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+/* In the iPhone app (Capacitor), a native listener does speech-to-text. It keeps working with the
+   screen locked and lets your music keep playing. In a browser, Safari's own speech API is used. */
+const CAP = window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform() ? window.Capacitor : null;
+const NATIVE = CAP ? CAP.registerPlugin('DAListener') : null;
+const SR = NATIVE || window.SpeechRecognition || window.webkitSpeechRecognition;
+let nativeSubs = [];
+async function startNativeSpeech() {
+  try {
+    const p = await NATIVE.authorize();
+    if (!p.speech || !p.mic) { log('info', 'Speech recognition or microphone was not allowed. Turn them on in Settings › Dark Alley.'); }
+    let last = '';
+    nativeSubs.push(await NATIVE.addListener('result', d => {
+      const t = d.text || '';
+      const from = last && t.startsWith(last) ? norm(last).trimEnd().length : 0;
+      hear(t, !!d.final, from); // only words after `from` can trigger phrases
+      last = d.final ? '' : t;
+    }));
+    nativeSubs.push(await NATIVE.addListener('level', d => toneStep(+d.rms || 0, +d.f0 || 0)));
+    await NATIVE.start();
+  } catch (e) { log('info', 'Native listening failed: ' + (e.message || e)); }
+}
+async function stopNativeSpeech() { try { await NATIVE.stop(); } catch {} nativeSubs.forEach(h => { try { h.remove(); } catch {} }); nativeSubs = []; }
 let rec = null, micStream = null, audioRec = null, videoRec = null, actx = null, shoutTimer = null, wake = null;
 
 async function getMic() {
@@ -351,6 +375,26 @@ function pitchOf(buf, sr) {
   for (let l = minL; l <= maxL; l++) { let c = 0; for (let i = 0; i < n - l; i++) c += x[i] * x[i + l]; if (c > best) { best = c; lag = l; } }
   return best / e > 0.45 && lag ? fs / lag : 0;
 }
+function toneStep(rms, f0) {
+  // learn the room's normal level and the usual voice pitch, slowly
+  const B = TONE.base; B.rms.push(rms); if (B.rms.length > 600) B.rms.shift();
+  if (f0) { B.f0.push(f0); if (B.f0.length > 300) B.f0.shift(); }
+  TONE.hist.push({ rms, f0 }); if (TONE.hist.length > 20) TONE.hist.shift(); // last 2 seconds
+  const baseR = Math.max(0.005, median(B.rms)), baseF = median(B.f0) || 160;
+  const H = TONE.hist, voiced = H.filter(h => h.f0);
+  const loudDb = 20 * Math.log10(Math.max(1e-4, H.reduce((m, h) => m + h.rms, 0) / H.length) / baseR);
+  const pitchUp = voiced.length ? 12 * Math.log2(median(voiced.map(h => h.f0)) / baseF) : 0;
+  let jump = 0; for (let i = 1; i < voiced.length; i++) jump += Math.abs(12 * Math.log2(voiced[i].f0 / voiced[i - 1].f0));
+  jump = voiced.length > 1 ? jump / (voiced.length - 1) : 0;
+  const clamp = v => Math.max(0, Math.min(1, v));
+  const score = 0.45 * clamp((loudDb - 4) / 14) + 0.35 * clamp(pitchUp / 6) + 0.2 * clamp(jump / 3);
+  TONE.level = TONE.level * 0.85 + score * 0.15;
+  TONE.label = TONE.level > 0.55 ? 'agitated' : TONE.level > 0.3 ? 'tense' : 'calm';
+  // agitated voices for about 3 seconds raise the threat level on their own
+  TONE.agit = toneNow() === 'agitated' ? TONE.agit + 1 : Math.max(0, TONE.agit - 2);
+  if (TONE.agit >= 30 && once('shout')) { TONE.agit = 0; addThreat(1, 'agitated, raised voices'); }
+  renderTone();
+}
 function startTone(stream) {
   if (!S.shout || !stream) return;
   try {
@@ -361,24 +405,7 @@ function startTone(stream) {
     shoutTimer = setInterval(() => {
       an.getFloatTimeDomainData(buf); let s = 0; for (const v of buf) s += v * v;
       const rms = Math.sqrt(s / buf.length), f0 = rms > 0.01 ? pitchOf(buf, actx.sampleRate) : 0;
-      // learn the room's normal level and the usual voice pitch, slowly
-      const B = TONE.base; B.rms.push(rms); if (B.rms.length > 600) B.rms.shift();
-      if (f0) { B.f0.push(f0); if (B.f0.length > 300) B.f0.shift(); }
-      TONE.hist.push({ rms, f0 }); if (TONE.hist.length > 20) TONE.hist.shift(); // last 2 seconds
-      const baseR = Math.max(0.005, median(B.rms)), baseF = median(B.f0) || 160;
-      const H = TONE.hist, voiced = H.filter(h => h.f0);
-      const loudDb = 20 * Math.log10(Math.max(1e-4, H.reduce((m, h) => m + h.rms, 0) / H.length) / baseR);
-      const pitchUp = voiced.length ? 12 * Math.log2(median(voiced.map(h => h.f0)) / baseF) : 0;
-      let jump = 0; for (let i = 1; i < voiced.length; i++) jump += Math.abs(12 * Math.log2(voiced[i].f0 / voiced[i - 1].f0));
-      jump = voiced.length > 1 ? jump / (voiced.length - 1) : 0;
-      const clamp = v => Math.max(0, Math.min(1, v));
-      const score = 0.45 * clamp((loudDb - 4) / 14) + 0.35 * clamp(pitchUp / 6) + 0.2 * clamp(jump / 3);
-      TONE.level = TONE.level * 0.85 + score * 0.15;
-      TONE.label = TONE.level > 0.55 ? 'agitated' : TONE.level > 0.3 ? 'tense' : 'calm';
-      // agitated voices for about 3 seconds raise the threat level on their own
-      TONE.agit = toneNow() === 'agitated' ? TONE.agit + 1 : Math.max(0, TONE.agit - 2);
-      if (TONE.agit >= 30 && once('shout')) { TONE.agit = 0; addThreat(1, 'agitated, raised voices'); }
-      renderTone();
+      toneStep(rms, f0);
     }, 100);
   } catch {}
 }
@@ -395,14 +422,15 @@ async function startMonitor() {
   ST.listening = true; renderDial();
   if (S.announce) speak(S.announceText);
   try { wake = await navigator.wakeLock.request('screen'); } catch {}
-  if (SR) startSpeech();
+  if (NATIVE) startNativeSpeech(); else if (SR) startSpeech();
   try { if (navigator.geolocation && LOC.watch == null) LOC.watch = navigator.geolocation.watchPosition(p => { LOC.c = p.coords; LOC.t = Date.now(); }, () => {}, { enableHighAccuracy: true, maximumAge: 10000 }); } catch {}
-  if (S.shout) startTone(await getMic());
+  if (S.shout && !NATIVE) startTone(await getMic());
   log('info', SR ? 'Monitor started. Listening for phrases.' : 'Monitor started, but this browser cannot turn speech into text. Use the test box.');
 }
 function stopMonitor() {
   ST.listening = false;
   try { rec && rec.stop(); } catch {} rec = null;
+  if (NATIVE) stopNativeSpeech();
   clearInterval(shoutTimer); renderTone();
   if (micStream && !ST.level) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
   try { wake && wake.release(); } catch {} wake = null;
