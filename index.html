@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Dark Alley</title>
+<meta name="claude:search" content="Dark Alley is a personal safety prototype that listens for secret code phrases and threatening words, raises a threat level in stages, records a rolling audio or dash cam buffer, and sends simulated alerts to trusted contacts. It has a big status dial, a Ride Mode camera view, contacts and phrase setup, and an incident log. Similar to a panic button or safety watchdog app.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d1014">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Dark Alley">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="icon" href="icon-192.png">
+<style>
+:root{color-scheme:dark;--bg:#0d1014;--panel:#161a21;--line:#262c36;--ink:#eef1f5;--dim:#9aa3b1;--l0:#3ecf8e;--l1:#f2c94c;--l2:#ff8a3d;--l3:#ff3b4e;--acc:#ff3b4e}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif;overflow-x:clip;-webkit-tap-highlight-color:transparent}
+header{display:flex;align-items:center;gap:10px;padding:calc(env(safe-area-inset-top) + 12px) 16px 10px}
+header h1{font-size:20px;margin:0;letter-spacing:-.01em}
+header .sim{margin-left:auto;font-size:12px;color:#111;background:var(--l1);padding:3px 8px;border-radius:99px;font-weight:600}
+main{padding:0 16px calc(env(safe-area-inset-bottom) + 92px);max-width:640px;margin:0 auto}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:#0a0c10ee;backdrop-filter:blur(10px);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom);z-index:5}
+nav button{flex:1;background:none;border:0;color:var(--dim);font:600 12px/1 inherit;padding:10px 2px 12px;min-height:56px;display:flex;flex-direction:column;align-items:center;gap:5px}
+nav button svg{width:22px;height:22px}
+nav button[aria-current=true]{color:var(--ink)}
+section{display:none}section.on{display:block}
+h2{font-size:22px;margin:8px 0 12px;line-height:1.15}
+h3{font-size:15px;margin:18px 0 8px;color:var(--dim);font-weight:600}
+p.note{color:var(--dim);font-size:14px;margin:6px 0 12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px;margin:0 0 12px}
+button.big,button.btn{font:600 16px/1 inherit;border-radius:14px;border:0;min-height:48px;padding:0 18px;color:#0d1014;background:var(--ink)}
+button.big{width:100%;min-height:60px;font-size:18px}
+button.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+button.btn.red,button.big.red{background:var(--l3);color:#fff}
+button.btn.sm{min-height:40px;font-size:14px;padding:0 12px}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #7fb4ff;outline-offset:2px}
+button:disabled{opacity:.4}
+input,select{font:16px inherit;width:100%;background:#0d1014;color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:11px 12px;min-height:46px}
+label{display:block;font-size:13px;color:var(--dim);margin:10px 0 4px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.row>*{flex:1}
+.row>.fit{flex:none}
+.toggle{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
+.toggle:last-child{border-bottom:0}
+.toggle span{font-size:15px}.toggle small{display:block;color:var(--dim);font-size:13px}
+.toggle input{width:52px;height:30px;min-height:0;flex:none;appearance:none;background:#333a46;border-radius:99px;position:relative;border:0;padding:0}
+.toggle input::after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;transition:left .15s}
+.toggle input:checked{background:var(--l0)}.toggle input:checked::after{left:25px}
+/* dial */
+.dial{position:relative;border-radius:24px;padding:22px 18px 18px;margin-bottom:12px;background:var(--panel);border:1px solid var(--line);overflow:hidden}
+.dial::before{content:"";position:absolute;inset:0;background:radial-gradient(120% 80% at 50% 0%,var(--lc) 0%,transparent 60%);opacity:.25;transition:background .3s}
+.dial>*{position:relative}
+.lvl{display:flex;align-items:baseline;gap:12px}
+.lvl b{font-size:64px;line-height:1;color:var(--lc);font-variant-numeric:tabular-nums}
+.lvl div{font-size:22px;font-weight:700;line-height:1.1}
+.lvl small{display:block;font-size:14px;color:var(--dim);font-weight:400;margin-top:4px}
+.steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:18px 0 14px}
+.steps i{height:8px;border-radius:99px;background:#2a303b}
+.steps i.on{background:var(--lc)}
+.steplbl{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;font-size:11px;color:var(--dim);margin-top:-8px;margin-bottom:14px}
+.heard{min-height:44px;font-size:15px;color:var(--dim);border-top:1px solid var(--line);padding-top:10px}
+.heard em{color:var(--ink);font-style:normal}
+.pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;padding:4px 10px;border-radius:99px;background:#232934;color:var(--dim)}
+.pill.live{background:#3a1418;color:#ff8b95}
+.pill.live::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--l3);animation:blink 1s infinite}
+@keyframes blink{50%{opacity:.2}}
+/* countdown */
+#cd{position:fixed;inset:0;z-index:20;background:#140508f2;display:none;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px}
+#cd.on{display:flex}
+#cd .n{font-size:120px;font-weight:800;line-height:1;color:var(--l3);font-variant-numeric:tabular-nums}
+#cd h2{font-size:26px;margin:10px 0 6px}
+#cd p{color:#ffb9bf;margin:0 0 24px;max-width:340px}
+#cd button{max-width:340px}
+#ci{position:fixed;inset:0;z-index:19;background:#0d1014f5;display:none;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px}
+#ci.on{display:flex}#ci .n{font-size:64px;font-weight:800;color:var(--l1);font-variant-numeric:tabular-nums}
+#ci h2{font-size:28px;margin:6px 0}#ci p{color:var(--dim);max-width:340px;margin:0 0 22px}#ci .big{max-width:340px}
+.tag{display:inline-block;font-size:11px;font-weight:600;color:#0d1014;background:#9fd0ff;border-radius:99px;padding:1px 8px;margin-left:6px;vertical-align:1px}
+/* quiet cover for discreet mode */
+.log{list-style:none;margin:0;padding:0;font-size:14px}
+.log li{padding:8px 0;border-bottom:1px solid var(--line);display:grid;grid-template-columns:62px minmax(0,1fr);gap:8px}
+.log time{color:var(--dim);font-variant-numeric:tabular-nums}
+.log .k-alert{color:var(--l2)}.log .k-dispatch{color:var(--l3)}.log .k-code{color:#9fd0ff}.log .k-cancel{color:var(--l0)}.log .k-threat{color:var(--l1)}
+.item{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+.item:last-child{border-bottom:0}
+.item .t{flex:1}.item .t b{display:block;font-size:15px}.item .t small{color:var(--dim);font-size:13px}
+.x{background:none;border:0;color:var(--dim);font-size:22px;width:44px;height:44px}
+video{width:100%;aspect-ratio:3/4;max-height:60vh;object-fit:cover;background:#000;border-radius:16px;display:block}
+.camwrap{position:relative;margin-bottom:12px}
+.camwrap .pill{position:absolute;top:10px;left:10px}
+.camwrap .buf{position:absolute;top:10px;right:10px;left:auto}
+.row>.pill{flex:none}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.chips button{background:#232934;color:var(--ink);border:1px solid var(--line);border-radius:99px;font:14px inherit;min-height:40px;padding:0 12px}
+.clip{display:flex;flex-direction:column;gap:6px;padding:10px 0;border-bottom:1px solid var(--line)}
+.clip audio,.clip video{width:100%}
+.warn{background:#2b1f0b;border:1px solid #5a4314;color:#ffd98a;border-radius:12px;padding:10px 12px;font-size:14px;margin:0 0 12px}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2 4 7v8c0 7.5 5 13.2 12 15 7-1.8 12-7.5 12-15V7z" fill="#ff3b4e"/><path d="M16 9a6 6 0 0 0-6 6c0 3 2 5 6 8 4-3 6-5 6-8a6 6 0 0 0-6-6z" fill="#0d1014"/></svg>
+  <h1>Dark Alley</h1>
+  <span class="sim" title="No real texts or 911 calls are made">Test mode</span>
+</header>
+
+<main>
+<!-- MONITOR -->
+<section id="v-monitor" class="on">
+  <div id="envWarn"></div>
+  <div class="dial" id="dial">
+    <div class="row" style="margin-bottom:14px"><span class="pill" id="monPill">Monitor off</span><span class="pill fit" id="recPill" hidden>Recording</span></div>
+    <div class="lvl"><b id="lvlNum">0</b><div><span id="lvlName">All clear</span><small id="lvlDesc">Turn on the monitor before a ride or a walk.</small></div></div>
+    <div class="steps" id="steps"><i></i><i></i><i></i><i></i></div>
+    <div class="steplbl"><span>Clear</span><span>Tension</span><span>Alert</span><span>Dispatch</span></div>
+    <div class="heard" id="heard">Nothing heard yet.</div>
+  </div>
+  <button class="big" id="monBtn">Start monitoring</button>
+  <div class="row" style="margin-top:10px">
+    <button class="btn ghost" id="safeBtn">I'm safe, reset</button>
+    <button class="btn red" id="panicBtn">Panic</button>
+  </div>
+
+  <h3>Check-in mode</h3>
+  <div class="card" id="ciCard">
+    <p class="note" style="margin-top:0">Going on a first date or walking home late? Start a check-in. Dark Alley asks if you're OK every so often and gives a calm tip. If you don't answer, it alerts your contacts. Miss two in a row and your release contacts can open your recordings.</p>
+    <div class="row">
+      <div><label for="ciWhat">What's happening</label><select id="ciWhat"><option value="date">First date or meetup</option><option value="walk">Walking alone</option><option value="ride">Ride or taxi</option><option value="other">Something else</option></select></div>
+      <div><label for="ciEvery">Check in every</label><select id="ciEvery"><option value="1">1 minute (test)</option><option value="5">5 minutes</option><option value="15" selected>15 minutes</option><option value="30">30 minutes</option><option value="60">1 hour</option></select></div>
+    </div>
+    <p class="note" id="ciStatus" style="margin:10px 0">Check-in is off.</p>
+    <button class="btn" id="ciBtn" style="width:100%">Start check-in</button>
+  </div>
+
+  <h3>Try it without talking</h3>
+  <div class="card">
+    <p class="note" style="margin-top:0">Tap a phrase, or type anything, as if the microphone heard it. Your own code phrases and safe word work here too.</p>
+    <div class="row"><input id="simText" placeholder="Type what was said" autocomplete="off"><button class="btn fit" id="simGo">Hear it</button></div>
+    <div class="chips" id="simChips"></div>
+  </div>
+</section>
+
+<!-- RIDE -->
+<section id="v-ride">
+  <h2>Ride Mode</h2>
+  <p class="note">Mount your phone and point a camera at the cabin. It keeps only the last few minutes, so it never fills your storage. If the threat level rises, that footage is kept and backed up.</p>
+  <div class="camwrap">
+    <video id="cam" playsinline muted></video>
+    <span class="pill" id="camPill">Camera off</span>
+    <span class="pill buf" id="bufPill" hidden></span>
+  </div>
+  <button class="big" id="rideBtn">Start Ride Mode</button>
+  <div class="row" style="margin-top:10px">
+    <button class="btn ghost" id="flipBtn">Switch camera</button>
+    <button class="btn ghost" id="saveBufBtn" disabled>Save last clip</button>
+  </div>
+  <p class="note">Ride Mode also turns on the listening monitor, so code phrases and threat detection keep working.</p>
+</section>
+
+<!-- CONTACTS -->
+<section id="v-contacts">
+  <h2>Trusted contacts</h2>
+  <p class="note">These people get a text with your live location at level 2. In this test version, texts are simulated and shown in the log.</p>
+  <p class="note">Your recordings belong to you. Nobody else can open them, unless you turn on <b>Can release if I go missing</b> for someone. That person gets access only if you miss two check-ins in a row or an emergency is dispatched, so they can hand the footage to police.</p>
+  <div class="card" id="contactList"></div>
+  <div class="card">
+    <label for="cName">Name</label><input id="cName" autocomplete="off" placeholder="Mom">
+    <label for="cPhone">Mobile number</label><input id="cPhone" type="tel" autocomplete="off" placeholder="404 555 0123">
+    <div class="toggle" style="border:0;margin-top:6px"><div><span>Can release if I go missing</span><small>Lets this person give your recordings to police.</small></div><input type="checkbox" id="cRel"></div>
+    <div class="row" style="margin-top:12px"><button class="btn" id="cAdd">Add contact</button></div>
+  </div>
+</section>
+
+<!-- PHRASES -->
+<section id="v-phrases">
+  <h2>Secret phrases</h2>
+  <p class="note">Pick phrases that sound normal in conversation, so nobody else knows you just asked for help. Saying one acts right away, with no beeps or alarms on screen.</p>
+  <div class="card" id="codeList"></div>
+  <div class="card">
+    <label for="pText">When I say</label><input id="pText" autocomplete="off" placeholder="I should have brought my umbrella">
+    <label for="pAct">Do this</label>
+    <select id="pAct">
+      <option value="1">Level 1: start recording and back it up</option>
+      <option value="2">Level 2: quietly text my trusted contacts</option>
+      <option value="3">Level 3: emergency dispatch</option>
+    </select>
+    <div class="row" style="margin-top:12px"><button class="btn" id="pAdd">Add phrase</button></div>
+  </div>
+  <h3>Safe word</h3>
+  <div class="card">
+    <p class="note" style="margin-top:0">Say this to cancel any alert during the countdown and reset to all clear.</p>
+    <input id="safeWord" autocomplete="off">
+  </div>
+  <h3>Threat phrases it listens for</h3>
+  <div class="card">
+    <p class="note" style="margin-top:0">Words from other people that raise the threat level. Higher weight raises it faster.</p>
+    <div id="threatList"></div>
+    <div class="row" style="margin-top:10px"><input id="tText" placeholder="Add a phrase" autocomplete="off"><select id="tW" class="fit" style="width:110px"><option value="1">Weight 1</option><option value="2" selected>Weight 2</option><option value="3">Weight 3</option></select><button class="btn fit" id="tAdd">Add</button></div>
+  </div>
+</section>
+
+<!-- SETTINGS / LOG -->
+<section id="v-log">
+  <h2>Settings and log</h2>
+  <div class="card">
+    <div class="toggle"><div><span>Announce recording</span><small>Says out loud that the ride is being recorded when the monitor starts.</small></div><input type="checkbox" id="sAnnounce"></div>
+    <div class="toggle"><div><span>Listen for shouting</span><small>A long, loud burst of sound raises the threat level.</small></div><input type="checkbox" id="sShout"></div>
+    <div class="toggle"><div><span>Discreet mode</span><small>Code phrases act silently. The screen keeps showing all clear.</small></div><input type="checkbox" id="sDiscreet"></div>
+    <label for="sAnnText">Announcement</label><input id="sAnnText" autocomplete="off">
+    <div class="row">
+      <div><label for="sCancel">Cancel window</label><select id="sCancel"><option value="5">5 seconds</option><option value="10">10 seconds</option><option value="15">15 seconds</option><option value="30">30 seconds</option></select></div>
+      <div><label for="sBuf">Rolling buffer</label><select id="sBuf"><option value="60">1 minute</option><option value="120">2 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option></select></div>
+    </div>
+  </div>
+  <h3>Saved recordings</h3>
+  <div class="card" id="clips"><p class="note" style="margin:0">Nothing saved yet.</p></div>
+  <h3>Activity log</h3>
+  <div class="card"><ul class="log" id="log"></ul></div>
+  <button class="btn ghost" id="clearLog">Clear log</button>
+</section>
+</main>
+
+<div id="ci" role="alertdialog" aria-live="assertive">
+  <div class="n" id="ciN">60</div>
+  <h2>Are you OK?</h2>
+  <p id="ciTip"></p>
+  <button class="big" id="ciOk">I'm OK</button>
+  <button class="btn ghost" id="ciHelp" style="margin-top:12px;width:100%;max-width:340px">I need help</button>
+</div>
+
+<div id="cd" role="alertdialog" aria-live="assertive">
+  <div class="n" id="cdN">10</div>
+  <h2 id="cdTitle">Texting your contacts</h2>
+  <p id="cdText">Say your safe word or tap cancel to stop.</p>
+  <button class="big" id="cdCancel">Cancel, I'm safe</button>
+</div>
+
+<nav id="nav">
+  <button data-v="monitor" aria-current="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5z"/></svg>Monitor</button>
+  <button data-v="ride"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="m16 10 6-3v10l-6-3"/></svg>Ride</button>
+  <button data-v="contacts"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="8" r="4"/><path d="M2 21c0-4 3-6 7-6s7 2 7 6M17 11a3 3 0 1 0 0-6M22 20c0-3-2-5-5-5"/></svg>Contacts</button>
+  <button data-v="phrases"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a8 8 0 0 1-12 7l-5 1 1-4a8 8 0 1 1 16-4z"/></svg>Phrases</button>
+  <button data-v="log"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1.3l2-1.6-2-3.4-2.4 1a7 7 0 0 0-2.2-1.3L14 3h-4l-.4 2.4a7 7 0 0 0-2.2 1.3l-2.4-1-2 3.4 2 1.6a7 7 0 0 0 0 2.6l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 2.2 1.3L10 21h4l.4-2.4a7 7 0 0 0 2.2-1.3l2.4 1 2-3.4-2-1.6c.1-.4.1-.9.1-1.3z"/></svg>Settings</button>
+</nav>
+
+<script src="app.js"></script>
+</body>
+</html>
