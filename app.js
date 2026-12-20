@@ -164,9 +164,10 @@ function renderDial() {
   d.style.setProperty('--lc', LV[l].c);
   $('lvlNum').textContent = l;
   $('lvlName').textContent = LV[l].name;
-  $('lvlDesc').textContent = ST.listening || l ? LV[l].desc : 'Turn on the monitor before a ride or a walk.';
+  $('lvlDesc').textContent = ST.listening || l ? LV[l].desc : 'Pick a mode below before a ride or a walk.';
   [...$('steps').children].forEach((el, i) => el.classList.toggle('on', i <= l));
-  $('monBtn').textContent = ST.listening ? 'Stop monitoring' : 'Start monitoring';
+  $('monBtn').textContent = ST.listening ? 'Stop everything' : 'Listen only (no camera)';
+  const cl = $('camLvl'); if (cl) { cl.textContent = `Level ${l} · ${LV[l].name}`; cl.style.background = LV[l].c; cl.style.color = '#0d1014'; }
   $('monPill').textContent = ST.listening ? (SR ? 'Listening' : 'Test box only') : 'Monitor off';
   $('monPill').className = 'pill' + (ST.listening ? ' live' : '');
   const rec = !!(audioRec && audioRec.on) || !!(videoRec && videoRec.on && videoRec.keep);
@@ -536,7 +537,27 @@ function seeFrame(preds, area) {
 }
 
 /* ---------- Ride Mode ---------- */
-let rideStream = null, facing = 'environment';
+let rideStream = null, facing = 'environment', mode = null;
+const MODES = {
+  alley: { title: 'Dark Alley Mode', facing: 'environment', note: 'Hold your phone with the back camera facing ahead, or keep it in a chest pocket with the lens out. The AI listens and watches. Say your code phrase or safe word any time.' },
+  ride: { title: 'Ride Mode', facing: 'user', note: 'Mount your phone on the dash with the screen facing the cabin. The front camera records the car like a dash cam while the AI listens.' }
+};
+async function startMode(m) {
+  const M = MODES[m]; if (!M) return;
+  if (rideStream && mode === m) { showView('ride'); return; }
+  if (rideStream) stopRide(true);
+  mode = m; facing = M.facing;
+  $('camTitle').textContent = M.title; $('camNote').textContent = M.note;
+  $('mAlley').classList.toggle('on', m === 'alley'); $('mRide').classList.toggle('on', m === 'ride');
+  showView('ride');
+  await startRide();
+}
+document.addEventListener('click', e => { const b = e.target.closest('[data-mode]'); if (b) startMode(b.dataset.mode); });
+function showView(v) {
+  document.querySelectorAll('#nav button').forEach(x => x.setAttribute('aria-current', x.dataset.v === v));
+  document.querySelectorAll('main section').forEach(s => s.classList.toggle('on', s.id === 'v-' + v));
+  scrollTo(0, 0);
+}
 async function startRide() {
   try {
     rideStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: true });
@@ -545,21 +566,22 @@ async function startRide() {
   if (audioRec) { audioRec.stop(); audioRec = null; }
   videoRec = new Rolling(composed(v, rideStream), 'video', renderBuf); videoRec.start();
   if (ST.incident) videoRec.lock(ST.incident + ' · camera video');
-  $('rideBtn').textContent = 'Stop camera'; $('saveBufBtn').disabled = false;
+  $('rideBtn').textContent = 'Stop ' + (mode ? MODES[mode].title : 'camera'); $('saveBufBtn').disabled = false;
   $('camPill').textContent = 'Camera on'; $('camPill').className = 'pill live';
-  log('info', 'Camera mode started. Rolling video buffer on.');
+  log('info', `${mode ? MODES[mode].title : 'Camera'} started. Rolling video buffer on.`);
   startVision(v);
   if (!ST.listening) await startMonitor(); else if (S.announce) speak(S.announceText);
   renderBuf();
 }
-function stopRide() {
+function stopRide(switching) {
   if (videoRec) { videoRec.stop(); videoRec = null; }
   stopComposer(); stopVision();
   if (rideStream) { rideStream.getTracks().forEach(t => t.stop()); rideStream = null; }
   $('cam').srcObject = null;
   $('rideBtn').textContent = 'Start camera'; $('saveBufBtn').disabled = true;
+  if (!switching) { $('mAlley').classList.remove('on'); $('mRide').classList.remove('on'); mode = null; }
   $('camPill').textContent = 'Camera off'; $('camPill').className = 'pill'; $('bufPill').hidden = true;
-  log('info', 'Camera mode stopped. Unsaved buffer discarded.');
+  log('info', 'Camera stopped. Unsaved buffer discarded.');
 }
 function renderBuf() {
   if (!videoRec) return;
@@ -567,12 +589,12 @@ function renderBuf() {
   $('bufPill').textContent = videoRec.keep ? 'Saving everything' : `Buffer ${Math.round(videoRec.bufferedSec())}s of ${S.bufSec}s`;
   renderDial();
 }
-$('rideBtn').addEventListener('click', () => rideStream ? stopRide() : startRide());
+$('rideBtn').addEventListener('click', () => rideStream ? stopRide() : startMode(mode || 'alley'));
 $('flipBtn').addEventListener('click', async () => { facing = facing === 'user' ? 'environment' : 'user'; if (rideStream) { stopRide(); await startRide(); } });
 $('saveBufBtn').addEventListener('click', () => { if (!videoRec) return; const n = videoRec.saveNow('Saved clip · camera'); log('info', `Saved the last ${n * 10 + 10} seconds of dash cam.`); });
 
 /* ---------- monitor controls ---------- */
-$('monBtn').addEventListener('click', () => ST.listening ? stopMonitor() : startMonitor());
+$('monBtn').addEventListener('click', () => { if (ST.listening) { if (rideStream) stopRide(); stopMonitor(); } else startMonitor(); });
 $('safeBtn').addEventListener('click', () => resetAll('the reset button'));
 $('cdCancel').addEventListener('click', () => resetAll('the cancel button'));
 $('panicBtn').addEventListener('click', () => { ST.hits.push('panic button'); log('dispatch', 'Panic button pressed.'); raise(3, { silent: false, why: 'panic button' }); });

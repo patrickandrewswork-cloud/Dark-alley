@@ -93,6 +93,12 @@ video{width:100%;aspect-ratio:3/4;max-height:60vh;object-fit:cover;background:#0
 .camwrap .pill{position:absolute;top:10px;left:10px}
 .camwrap .buf{position:absolute;top:10px;right:10px;left:auto}
 .row>.pill{flex:none}
+.modes{display:grid;gap:10px;margin-bottom:10px}
+.mode{display:block;width:100%;text-align:left;border:0;border-radius:18px;padding:16px 18px;min-height:84px;color:#fff;font:inherit}
+.mode b{display:block;font-size:20px;line-height:1.15;margin-bottom:4px}.mode span{font-size:14px;opacity:.85}
+.mode.alley{background:linear-gradient(135deg,#ff3b4e,#b3122a)}.mode.ride{background:#232934;border:1px solid var(--line)}
+button.ghostbig{background:transparent;color:var(--ink);border:1px solid var(--line);font-size:16px;min-height:52px}
+button.btn.on{background:var(--ink);color:#0d1014}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 .chips button{background:#232934;color:var(--ink);border:1px solid var(--line);border-radius:99px;font:14px inherit;min-height:40px;padding:0 12px}
 .clip{display:flex;flex-direction:column;gap:6px;padding:10px 0;border-bottom:1px solid var(--line)}
@@ -116,12 +122,16 @@ video{width:100%;aspect-ratio:3/4;max-height:60vh;object-fit:cover;background:#0
   <div class="dial" id="dial">
     <div class="row" style="margin-bottom:14px"><span class="pill" id="monPill">Monitor off</span><span class="pill fit" id="recPill" hidden>Recording</span></div>
     <span class="pill" id="tonePill" hidden style="margin:-6px 0 12px">Voice tone: calm</span>
-    <div class="lvl"><b id="lvlNum">0</b><div><span id="lvlName">All clear</span><small id="lvlDesc">Turn on the monitor before a ride or a walk.</small></div></div>
+    <div class="lvl"><b id="lvlNum">0</b><div><span id="lvlName">All clear</span><small id="lvlDesc">Pick a mode below before a ride or a walk.</small></div></div>
     <div class="steps" id="steps"><i></i><i></i><i></i><i></i></div>
     <div class="steplbl"><span>Clear</span><span>Tension</span><span>Alert</span><span>Dispatch</span></div>
     <div class="heard" id="heard">Nothing heard yet.</div>
   </div>
-  <button class="big" id="monBtn">Start monitoring</button>
+  <div class="modes">
+    <button class="mode alley" data-mode="alley"><b>Dark Alley Mode</b><span>Walking somewhere scary. Back camera records ahead while the AI listens and watches.</span></button>
+    <button class="mode ride" data-mode="ride"><b>Ride Mode</b><span>In a car. Mount the phone, front camera records the cabin like a dash cam.</span></button>
+  </div>
+  <button class="big ghostbig" id="monBtn">Listen only (no camera)</button>
   <div class="row" style="margin-top:10px">
     <button class="btn ghost" id="safeBtn">I'm safe, reset</button>
     <button class="btn red" id="panicBtn">Panic</button>
@@ -148,11 +158,13 @@ video{width:100%;aspect-ratio:3/4;max-height:60vh;object-fit:cover;background:#0
 
 <!-- RIDE -->
 <section id="v-ride">
-  <h2>Camera mode</h2>
-  <p class="note">For a ride, mount your phone facing the cabin like a dash cam. For a walk, hold it with the back camera facing ahead. It keeps only the last few minutes, so it never fills your storage, and video AI watches for danger. If the threat level rises, the footage is kept, with the summary, place and time stamped on it.</p>
+  <h2 id="camTitle">Camera</h2>
+  <p class="note" id="camNote">Pick Dark Alley Mode or Ride Mode. It keeps only the last few minutes, so it never fills your storage, and video AI watches for danger. If the threat level rises, the footage is kept, with the summary, place and time stamped on it.</p>
+  <div class="row" style="margin-bottom:12px"><button class="btn ghost" data-mode="alley" id="mAlley">Dark Alley Mode</button><button class="btn ghost" data-mode="ride" id="mRide">Ride Mode</button></div>
   <div class="camwrap">
     <video id="cam" playsinline muted></video>
     <span class="pill" id="camPill">Camera off</span>
+    <span class="pill" id="camLvl" style="position:absolute;top:44px;left:10px">Level 0 · All clear</span>
     <span class="pill buf" id="bufPill" hidden></span>
     <span class="pill" id="visPill" hidden style="position:absolute;bottom:10px;left:10px;top:auto"></span>
   </div>
