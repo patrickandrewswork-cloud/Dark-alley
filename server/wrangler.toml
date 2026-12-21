@@ -16,6 +16,11 @@ class_name = "Limiter"
 tag = "v1"
 new_sqlite_classes = ["Incident", "Limiter"]
 
+# Private cloud copies of incident recordings (Cloudflare R2). setup.sh creates the bucket.
+[[r2_buckets]]
+binding = "RECORDINGS"
+bucket_name = "dark-alley-recordings"
+
 [vars]
 # Who sends the texts: "twilio", "textbelt", or "log" (log = nothing is sent, just recorded).
 SMS_PROVIDER = "log"

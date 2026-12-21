@@ -91,7 +91,8 @@ async function renderClips() {
   $('clips').innerHTML = list.map(c => {
     const u = URL.createObjectURL(c.blob); urls.push(u);
     const media = c.kind === 'video' ? `<video controls playsinline src="${u}"></video>` : `<audio controls src="${u}"></audio>`;
-    return `<div class="clip"><div class="row"><b style="font-size:14px">${esc(c.label)}</b><small class="fit" style="color:var(--dim)">${new Date(c.t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' })}</small></div>${media}<div class="row"><button class="btn sm ghost fit" data-share="${c.id}">Share</button><button class="btn sm ghost fit" data-del="${c.id}">Delete</button></div></div>`;
+    const where = c.cloud ? '☁ Backed up to your private cloud' : c.keep ? 'Kept · waiting to back up' : c.inc ? 'On this phone only · deleted after a safe trip' : '';
+    return `<div class="clip"><div class="row"><b style="font-size:14px">${esc(c.label)}${where ? `<br><small style="color:var(--dim);font-weight:400">${where}</small>` : ''}</b><small class="fit" style="color:var(--dim)">${new Date(c.t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' })}</small></div>${media}<div class="row"><button class="btn sm ghost fit" data-share="${c.id}">Share</button><button class="btn sm ghost fit" data-del="${c.id}">Delete</button></div></div>`;
   }).join('');
 }
 $('clips').addEventListener('click', async e => {
@@ -121,10 +122,16 @@ class Rolling {
     if (!this.on) return;
     const mime = pickMime(this.kind); if (mime === null) { log('info', 'Recording is not supported in this browser.'); this.on = false; return; }
     let r;
-    try { r = new MediaRecorder(this.stream, mime ? { mimeType: mime } : {}); } catch (e) { log('info', 'Recorder failed to start: ' + e.message); this.on = false; return; }
+    // 720p at about 1.2 Mbps: roughly 9 MB a minute, clear enough for faces and plates
+    const opts = this.kind === 'video' ? { videoBitsPerSecond: 1200000, audioBitsPerSecond: 64000 } : { audioBitsPerSecond: 64000 };
+    try { r = new MediaRecorder(this.stream, mime ? { mimeType: mime, ...opts } : opts); } catch (e) { log('info', 'Recorder failed to start: ' + e.message); this.on = false; return; }
     const chunks = [];
     r.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
-    r.onstop = () => { if (chunks.length) this.push({ t: Date.now(), blob: new Blob(chunks, { type: r.mimeType || chunks[0].type }) }); };
+    r.onstop = () => {
+      const fl = r.flush; if (!chunks.length) return;
+      const seg = { t: Date.now(), blob: new Blob(chunks, { type: r.mimeType || chunks[0].type }) };
+      if (fl) this.store(seg, fl.label, fl); else this.push(seg);
+    };
     r.start(); this.r = r;
     this.timer = setTimeout(() => { try { r.stop(); } catch {} this.next(); }, this.seg);
   }
@@ -135,24 +142,71 @@ class Rolling {
     while (this.buf.length > max) this.buf.shift();
     this.onChange();
   }
-  store(s, label) {
-    putClip({ t: s.t, kind: this.kind, label, blob: s.blob });
-    backupLog();
+  store(s, label, o = {}) {
+    // incident clips wait on the phone; they go to the cloud once an alert screen has shown,
+    // and are deleted at the end of a safe trip if one never did. Manual saves (o.manual) and
+    // the last piece of a kept incident (o.inc) are always kept.
+    const keep = !!(o.manual || o.inc || VAULT.keep);
+    putClip({ t: s.t, kind: this.kind, label, blob: s.blob, inc: o.manual ? null : (o.inc || VAULT.inc), keep, cloud: false }).then(() => { if (keep) uploadSoon(); });
+  }
+  // finish the segment being recorded right now and keep it (used when a kept alert is cancelled)
+  flushNow(inc) {
+    if (!this.keep || !this.r || this.r.state !== 'recording') return;
+    this.r.flush = { label: this.keep, inc }; clearTimeout(this.timer);
+    try { this.r.stop(); } catch {}
+    this.next();
   }
   lock(label) { this.keep = label; this.buf.splice(0).forEach(s => this.store(s, label)); this.onChange(); }
   unlock() { this.keep = null; this.onChange(); }
   saveNow(label) {
-    const n = this.buf.length; this.buf.splice(0).forEach(s => this.store(s, label));
-    if (this.r && this.r.state === 'recording') { const old = this.keep; this.keep = label; try { this.r.stop(); } catch {} clearTimeout(this.timer); setTimeout(() => { this.keep = old; }, 400); this.next(); }
+    const n = this.buf.length; this.buf.splice(0).forEach(s => this.store(s, label, { manual: true }));
+    if (this.r && this.r.state === 'recording') { this.r.flush = { label, manual: true }; try { this.r.stop(); } catch {} clearTimeout(this.timer); this.next(); }
     return n;
   }
   bufferedSec() { return this.buf.length * this.seg / 1000; }
   stop() { this.on = false; clearTimeout(this.timer); try { if (this.r && this.r.state !== 'inactive') this.r.stop(); } catch {} }
 }
-let backupTimer = null;
-function backupLog() {
-  clearTimeout(backupTimer);
-  backupTimer = setTimeout(() => log('info', 'Recording saved on this phone and marked for cloud backup (simulated upload).'), 1500);
+/* ---------- private cloud vault ----------
+   Until an alert screen shows, incident recordings stay on the phone only. The moment one shows
+   (even if it's cancelled), everything from that incident is kept and uploaded, and new segments
+   upload as they're recorded. */
+const VAULT = { inc: null, keep: false, busy: false, timer: null, warned: false };
+if (!S.deviceKey) { S.deviceKey = Array.from(crypto.getRandomValues(new Uint8Array(24)), b => 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 56]).join(''); save(); }
+async function updClip(c) {
+  try { const d = await db(); await new Promise((res, rej) => { const tx = d.transaction('clips', 'readwrite'); tx.objectStore('clips').put(c); tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); } catch {}
+}
+async function keepIncident(why) {
+  if (VAULT.keep) return; VAULT.keep = true;
+  for (const c of await allClips()) if (c.inc && c.inc === VAULT.inc && !c.keep) { c.keep = true; await updClip(c); }
+  log('info', `Recording will be kept and backed up to your private cloud (${why}).`);
+  uploadSoon(); renderClips();
+}
+function uploadSoon(ms = 300) { clearTimeout(VAULT.timer); VAULT.timer = setTimeout(uploadAll, ms); }
+async function uploadAll() {
+  if (VAULT.busy) return; const sv = server();
+  const todo = (await allClips()).filter(c => c.keep && !c.cloud).sort((a, b) => a.t - b.t);
+  if (!todo.length) return;
+  if (!sv) { if (!VAULT.warned) { VAULT.warned = true; log('info', 'Recording kept on this phone. Set up the alert server in Settings to back it up to the cloud.'); } return; }
+  VAULT.busy = true; let ok = 0;
+  try {
+    for (const c of todo) {
+      const r = await fetch(`${sv.base}/api/recordings/${c.inc || 'saved'}/${c.t}`, { method: 'PUT', body: c.blob, headers: { 'content-type': c.blob.type || 'video/mp4', 'x-app-key': sv.key, 'x-device': S.deviceKey, 'x-label': encodeURIComponent(c.label || '') } });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `error ${r.status}`);
+      c.cloud = true; await updClip(c); ok++;
+    }
+  } catch (e) {
+    log('info', `Cloud backup paused (${e.message}). It will retry.`); uploadSoon(30000);
+  } finally { VAULT.busy = false; }
+  if (ok) { log('info', `Backed up ${ok} recording${ok > 1 ? 's' : ''} to your private cloud.`); renderClips(); }
+}
+addEventListener('online', () => uploadSoon(1000));
+// end of a trip: if no alert screen ever showed, the incident clips are deleted
+async function endTrip() {
+  if (ST.level) return; // still mid-incident: keep everything
+  let n = 0;
+  for (const c of await allClips()) if (c.inc && !c.keep) { await delClip(c.id); n++; }
+  if (n) log('info', `Safe trip: deleted ${n} recording${n > 1 ? 's' : ''} that never reached an alert.`);
+  VAULT.inc = null; VAULT.keep = false;
 }
 
 /* ---------- threat engine ---------- */
@@ -216,6 +270,7 @@ function raise(n, { silent, why }) {
 
 async function startIncident(why) {
   ST.incident = 'Incident ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (!VAULT.inc) { VAULT.inc = 'i' + Date.now(); VAULT.keep = false; }
   ST.hits = ST.hits.length ? ST.hits : [why];
   log('threat', `Level 1: tension (${why}). Recording started.`);
   if (videoRec && videoRec.on) { videoRec.lock(ST.incident + ' · camera video'); }
@@ -235,6 +290,7 @@ function startCountdown() {
   $('cdText').textContent = `Say your safe word “${S.safeWord}” or tap cancel to stop.`;
   if (ST.countdown) return; // already running: the title now shows the higher level
   let left = S.cancelSec; $('cdN').textContent = left; $('cd').classList.add('on');
+  keepIncident('an alert screen came up');
   vibrate([200, 100, 200]);
   ST.countdown = setInterval(() => {
     left--; $('cdN').textContent = left;
@@ -311,6 +367,7 @@ function renderServer(msg) {
 
 async function sendAlert() {
   if (ST.alerted) return; ST.alerted = true;
+  keepIncident('contacts were alerted');
   if (!S.contacts.length) log('alert', 'Level 2 reached, but you have no trusted contacts yet. Add one in Contacts.');
   if (server()) { SRV.creating = createIncident(); await SRV.creating; return; }
   const c = await where(), type = classify();
@@ -341,6 +398,7 @@ async function createIncident() {
 }
 async function dispatch() {
   if (ST.dispatched) return; ST.dispatched = true;
+  keepIncident('emergency help was requested');
   if (server()) {
     if (!SRV.creating) { ST.alerted = true; SRV.creating = createIncident(); }
     const inc = await SRV.creating;
@@ -379,6 +437,8 @@ function resetAll(how) {
     .catch(e => { log('cancel', `Could not tell the server you’re safe (${e.message}). Text your contacts yourself.`); backup(`Tell your contacts you’re safe: <a href="${esc(smsLink(S.contacts.map(k => k.phone), 'False alarm, I’m safe now.'))}">Send text</a>`); });
   else if (wasAlerted && !server()) S.contacts.forEach(k => log('cancel', `SIMULATED text to ${k.name}: “False alarm, I’m safe now.”`));
   for (const k in recent) delete recent[k];
+  if (VAULT.keep) [audioRec, videoRec].forEach(r => r && r.flushNow(VAULT.inc));
+  VAULT.inc = null; VAULT.keep = false;
   ST.level = ST.shown = 0; ST.score = 0; ST.hits = []; ST.alerted = ST.dispatched = ST.released = false; ST.incident = null;
   if (audioRec) { audioRec.unlock(); if (!videoRec || !videoRec.on) { audioRec.stop(); audioRec = null; stopComposer(); } }
   if (videoRec) videoRec.unlock();
@@ -877,7 +937,7 @@ try { navigator.mediaDevices.addEventListener('devicechange', listCameras); } ca
 $('saveBufBtn').addEventListener('click', () => { if (!videoRec) return; const n = videoRec.saveNow('Saved clip · camera'); log('info', `Saved the last ${n * 10 + 10} seconds of dash cam.`); });
 
 /* ---------- monitor controls ---------- */
-$('monBtn').addEventListener('click', () => { if (ST.listening) { if (rideStream) stopRide(); stopMonitor(); } else startMonitor(); });
+$('monBtn').addEventListener('click', () => { if (ST.listening) { if (rideStream) stopRide(); stopMonitor(); endTrip(); } else startMonitor(); });
 $('safeBtn').addEventListener('click', () => resetAll('the reset button'));
 $('cdCancel').addEventListener('click', () => resetAll('the cancel button'));
 $('panicBtn').addEventListener('click', () => { ST.hits.push('panic button'); log('dispatch', 'Panic button pressed.'); raise(3, { silent: false, why: 'panic button' }); });
@@ -1025,6 +1085,6 @@ $('envWarn').innerHTML = warn.map(w => `<div class="warn">${esc(w)}</div>`).join
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 
 checkCrumb();
-renderDial(); renderContacts(); renderServer(); renderPhrases(); renderLog(); renderClips(); listCameras();
+renderDial(); renderContacts(); renderServer(); renderPhrases(); renderLog(); renderClips(); listCameras(); uploadSoon(3000);
 if (S.vision) setTimeout(() => loadVision().catch(() => crumb('')), 500);   // get the video AI ready before the camera opens
 }

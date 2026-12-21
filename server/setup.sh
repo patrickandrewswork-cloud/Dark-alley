@@ -7,6 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 npm install --silent
 npx wrangler whoami 2>/dev/null | grep -q "logged in" || npx wrangler login
+npx wrangler r2 bucket create dark-alley-recordings 2>/dev/null || true   # private recordings vault (R2 asks for a card on file once; free up to 10 GB)
 npx wrangler deploy | tee /tmp/da-deploy.txt
 URL=$(grep -Eo 'https://[a-zA-Z0-9.-]+\.workers\.dev' /tmp/da-deploy.txt | head -1)
 [ -f .app-key ] || openssl rand -hex 24 > .app-key

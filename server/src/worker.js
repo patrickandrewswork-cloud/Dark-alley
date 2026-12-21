@@ -24,8 +24,8 @@ const MAX_CONTACTS = 10;
 
 const CORS = {
   'access-control-allow-origin': '*',
-  'access-control-allow-methods': 'GET, POST, OPTIONS',
-  'access-control-allow-headers': 'content-type, authorization, x-app-key',
+  'access-control-allow-headers': 'content-type, authorization, x-app-key, x-device, x-label',
+  'access-control-allow-methods': 'GET, POST, PUT, OPTIONS',
   'access-control-max-age': '86400'
 };
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS } });
@@ -206,6 +206,49 @@ export class Limiter extends DurableObject {
   }
 }
 
+/* ---------- private recordings vault (R2) ----------
+   Each phone has its own secret device key; recordings live under a folder named by its hash,
+   so only that phone (and later, people it grants) can list or download them. */
+const MAX_CLIP = 60 * 1024 * 1024;
+async function devFolder(req) {
+  const k = req.headers.get('x-device') || '';
+  if (!/^[A-Za-z0-9]{24,64}$/.test(k)) return null;
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('dark-alley:' + k));
+  return [...new Uint8Array(h)].slice(0, 16).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+async function recordings(req, env, path) {
+  if (!env.RECORDINGS) return fail(503, 'Cloud storage is not set up on the server yet.');
+  const dev = await devFolder(req);
+  if (!dev) return fail(400, 'Missing device key.');
+  let m;
+  if (req.method === 'PUT' && (m = path.match(/^\/api\/recordings\/([A-Za-z0-9_-]{1,40})\/(\d{10,16})$/))) {
+    const len = Number(req.headers.get('content-length') || 0);
+    if (len > MAX_CLIP) return fail(413, 'Clip too big.');
+    const type = (req.headers.get('content-type') || 'application/octet-stream').slice(0, 80);
+    const ext = type.includes('mp4') ? 'mp4' : type.includes('webm') ? 'webm' : 'bin';
+    const key = `${dev}/${m[1]}/${m[2]}.${ext}`;
+    const obj = await env.RECORDINGS.put(key, req.body, { httpMetadata: { contentType: type }, customMetadata: { label: clean(decodeURIComponent(req.headers.get('x-label') || ''), 120) } });
+    return json({ ok: true, key, size: obj?.size });
+  }
+  if (req.method === 'GET' && path === '/api/recordings') {
+    const out = []; let cursor;
+    do {
+      const l = await env.RECORDINGS.list({ prefix: dev + '/', cursor, include: ['customMetadata'] });
+      l.objects.forEach(o => out.push({ key: o.key.slice(dev.length + 1), size: o.size, at: o.uploaded, label: o.customMetadata?.label || '' }));
+      cursor = l.truncated ? l.cursor : null;
+    } while (cursor && out.length < 5000);
+    return json({ ok: true, recordings: out });
+  }
+  if (req.method === 'GET' && path === '/api/recordings/file') {
+    const k = new URL(req.url).searchParams.get('key') || '';
+    if (!/^[A-Za-z0-9_-]{1,40}\/\d{10,16}\.(mp4|webm|bin)$/.test(k)) return fail(400, 'Bad key.');
+    const o = await env.RECORDINGS.get(`${dev}/${k}`);
+    if (!o) return fail(404, 'Not found.');
+    return new Response(o.body, { headers: { 'content-type': o.httpMetadata?.contentType || 'application/octet-stream', 'cache-control': 'private, no-store', ...CORS } });
+  }
+  return fail(404, 'Not found.');
+}
+
 /* ---------- routes ---------- */
 const stub = (env, id) => env.INCIDENTS.get(env.INCIDENTS.idFromName(id));
 const bearer = req => (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
@@ -238,9 +281,11 @@ export default {
     if (!env.APP_KEY) return fail(503, 'The server has no APP_KEY yet. Run: npx wrangler secret put APP_KEY');
     if (!sameKey(req.headers.get('x-app-key') || '', env.APP_KEY)) return fail(401, 'Wrong app key.');
 
+    if (path.startsWith('/api/recordings')) return recordings(req, env, path);
+
     if (path === '/api/health' && req.method === 'GET') {
       const plan = noonlightPlan(env);
-      return json({ ok: true, sms: env.SMS_PROVIDER || 'log', smsReady: smsReady(env), noonlight: plan.mode, noonlightNote: plan.why, test: env.TEST_LABEL !== 'no' });
+      return json({ ok: true, sms: env.SMS_PROVIDER || 'log', smsReady: smsReady(env), noonlight: plan.mode, noonlightNote: plan.why, cloud: !!env.RECORDINGS, test: env.TEST_LABEL !== 'no' });
     }
 
     if (path === '/api/test-text' && req.method === 'POST') {

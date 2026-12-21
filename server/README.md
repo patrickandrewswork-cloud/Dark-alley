@@ -11,6 +11,10 @@ A small Cloudflare Worker that turns app alerts into real ones. API keys for tex
 | Level 3 | Opens a Noonlight alarm. **Sandbox (practice) by default: no real police.** Texts contacts that it was a practice run. |
 | Safe word / cancel | Texts "false alarm, I'm safe", cancels the Noonlight alarm. |
 
+| Alert screen shows (even if cancelled) | Every recording from that incident is uploaded to the phone's private cloud folder (R2), and new segments upload as they're recorded. |
+
+Recordings that never reach an alert screen stay on the phone only and are deleted when the trip ends safely ("Stop everything" at all clear). Video is 720p at about 1.2 Mbps (about 9 MB a minute). Each phone has its own secret device key; the cloud folder is named by its hash, so only that phone can list or download its recordings.
+
 If the server can't be reached, the app shows a red bar with a one-tap "text my contacts" (or "Call 911") backup.
 
 Incidents delete themselves after 3 days. The live page shows only name, threat type, map and status.
@@ -22,6 +26,8 @@ bash server/setup.sh
 ```
 
 Signs in to Cloudflare once (browser), deploys, creates the app key and prints the link to paste into the app under **Settings › Real alerts**. On a brand-new Cloudflare account wrangler asks you to pick a `workers.dev` name the first time.
+
+Cloud recordings use Cloudflare R2 (free up to 10 GB, then about 1.5 cents per GB a month). Cloudflare asks for a card on file once to turn R2 on.
 
 Out of the box the server is in **log-only mode**: it creates the live page but doesn't send texts (the app then offers to text the link from your own phone). Turn on real texts with Twilio:
 
@@ -71,4 +77,6 @@ All JSON. `x-app-key` header for the first three; the incident `token` (Bearer) 
 - `POST /api/incidents/:id/location` `{lat, lng, acc}`
 - `POST /api/incidents/:id/dispatch` `{kind: "police"|"medical"|"fire"}`
 - `POST /api/incidents/:id/cancel`
+- `PUT /api/recordings/:incident/:time` (headers `x-app-key`, `x-device`) – upload a recording segment
+- `GET /api/recordings`, `GET /api/recordings/file?key=…` (same headers) – list and download this phone's recordings
 - `GET /l/:id` live page, `GET /api/view/:id` its data
