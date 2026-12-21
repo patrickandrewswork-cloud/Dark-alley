@@ -1,6 +1,6 @@
 # Dark Alley (prototype)
 
-Personal safety web app. Test mode only: alerts, texts, dispatch and cloud backup are simulated. It never contacts 911, Noonlight or anyone else.
+Personal safety web app. Without an alert server, alerts, texts, dispatch and cloud backup are simulated. With the alert server in `server/` (pasted into Settings › Real alerts), trusted contacts get real texts with a live location map, and level 3 opens a Noonlight alarm. Noonlight runs on its practice (sandbox) server unless live dispatch is deliberately switched on: see `server/README.md`.
 
 Files: `index.html` (screens and styles), `app.js` (threat engine, speech, rolling recorder, check-ins), `sw.js` + `manifest.webmanifest` (Add to Home Screen).
 

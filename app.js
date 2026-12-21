@@ -1,4 +1,6 @@
-/* Dark Alley prototype. Test mode only: no real texts, calls, 911 or monitoring centers are ever contacted. */
+/* Dark Alley prototype. Without an alert server everything is simulated. With one (Settings > Alert server),
+   contacts get real texts with a live location link, and level 3 opens a Noonlight alarm on the server
+   (practice/sandbox unless the server owner turns live dispatch on). */
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -26,7 +28,10 @@ const DEFAULTS = {
   cancelSec: 10,
   bufSec: 120,
   vision: true,
-  camSrc: 'phone'
+  camSrc: 'phone',
+  me: '',
+  myPhone: '',
+  server: ''
 };
 let S;
 try { S = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('da.v1') || '{}')); } catch { S = { ...DEFAULTS }; }
@@ -155,7 +160,7 @@ const LV = [
   { name: 'All clear', desc: 'Listening quietly. Nothing unusual.', c: 'var(--l0)' },
   { name: 'Tension', desc: 'Recording and backing it up.', c: 'var(--l1)' },
   { name: 'Alert', desc: 'Your trusted contacts have been texted.', c: 'var(--l2)' },
-  { name: 'Emergency', desc: 'Emergency dispatch requested (simulated).', c: 'var(--l3)' }
+  { name: 'Emergency', desc: 'Emergency help requested.', c: 'var(--l3)' }
 ];
 const ST = { lines: [], listening: false, level: 0, shown: 0, score: 0, lastThreat: 0, hits: [], incident: null, alerted: false, dispatched: false, countdown: null };
 const thresholds = [0, 1, 4, 7];
@@ -182,6 +187,8 @@ function classify() {
   if (/get off me|leave me alone|hurt me|let me go|scared|please stop/.test(t)) return 'Possible assault';
   if (/phone|hands up|pockets|give me|dont move/.test(t)) return 'Possible robbery';
   if (/shout/.test(t)) return 'Loud argument';
+  if (/panic button/.test(t)) return 'Pressed the panic button';
+  if (/code phrase/.test(t)) return 'Used a secret help phrase';
   return 'Unknown threat';
 }
 
@@ -247,17 +254,110 @@ function where() {
     navigator.geolocation.getCurrentPosition(p => res(p.coords), () => res(null), { enableHighAccuracy: true, timeout: 6000, maximumAge: 30000 });
   });
 }
+/* ---------- alert server: real texts, live location, Noonlight ---------- */
+const SRV = { inc: null, creating: null, timer: null, lastSent: 0, lastC: null };
+function server() {
+  if (!S.server) return null;
+  try {
+    const u = new URL(S.server.trim());
+    const key = new URLSearchParams(u.hash.slice(1)).get('key') || u.searchParams.get('key');
+    const okHost = u.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(u.hostname);
+    return key && okHost ? { base: u.origin, key } : null;
+  } catch { return null; }
+}
+async function api(path, { body, token, method = 'POST', timeout = 15000 } = {}) {
+  const sv = server(); if (!sv) throw new Error('No alert server set up.');
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), timeout);
+  try {
+    const r = await fetch(sv.base + path, {
+      method, signal: ctl.signal,
+      headers: { 'content-type': 'application/json', 'x-app-key': sv.key, ...(token ? { authorization: 'Bearer ' + token } : {}) },
+      body: body ? JSON.stringify(body) : undefined
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok && !('mode' in d)) throw new Error(d.error || `Server error ${r.status}`);
+    return d;
+  } catch (e) { throw new Error(e.name === 'AbortError' ? 'The alert server did not answer in time.' : e.message); }
+  finally { clearTimeout(t); }
+}
+function watchLoc() {
+  try { if (navigator.geolocation && LOC.watch == null) LOC.watch = navigator.geolocation.watchPosition(p => { LOC.c = p.coords; LOC.t = Date.now(); }, () => {}, { enableHighAccuracy: true, maximumAge: 10000 }); } catch {}
+}
+// send the phone's position to the live page every 10 seconds while the alert is on
+function streamLoc() {
+  watchLoc(); clearInterval(SRV.timer);
+  SRV.timer = setInterval(async () => {
+    const inc = SRV.inc, c = LOC.c; if (!inc || !c) return;
+    const moved = !SRV.lastC || Math.abs(c.latitude - SRV.lastC.latitude) + Math.abs(c.longitude - SRV.lastC.longitude) > 0.00005;
+    if (!moved && Date.now() - SRV.lastSent < 30000) return;
+    SRV.lastSent = Date.now(); SRV.lastC = c;
+    try { const r = await api(`/api/incidents/${inc.id}/location`, { token: inc.token, body: { lat: c.latitude, lng: c.longitude, acc: c.accuracy } }); if (r.status && r.status !== 'active') stopStream(); } catch {}
+  }, 10000);
+}
+function stopStream() { clearInterval(SRV.timer); SRV.timer = null; SRV.lastC = null; }
+function smsLink(phones, body) {
+  const to = phones.map(p => p.replace(/[^\d+]/g, ''));
+  return to.length > 1 ? `sms:/open?addresses=${to.join(',')}&body=${encodeURIComponent(body)}` : `sms:${to[0] || ''}&body=${encodeURIComponent(body)}`;
+}
+// when the server can't be reached, put a one-tap backup on screen
+const BACKUP = [];
+function backup(html) { const b = $('backup'); if (!b) return; BACKUP.push(html); b.innerHTML = BACKUP.map(h => `<div>${h}</div>`).join(''); b.hidden = false; }
+function hideBackup() { BACKUP.length = 0; const b = $('backup'); if (b) b.hidden = true; }
+function renderServer(msg) {
+  const sv = server(), pill = document.querySelector('header .sim');
+  if (pill) { pill.textContent = sv ? 'Real texts on' : 'Test mode'; pill.title = sv ? 'Trusted contacts get real texts. Emergency dispatch is practice-only unless the server owner turns it on.' : 'No real texts or 911 calls are made'; pill.classList.toggle('real', !!sv); }
+  const st = $('srvStatus'); if (st) st.textContent = msg || (sv ? 'Saved. Tap Check connection.' : S.server ? 'That link is missing its key. Paste the whole link.' : 'Not set up. Alerts are simulated.');
+}
+
 async function sendAlert() {
   if (ST.alerted) return; ST.alerted = true;
-  const c = await where();
-  const loc = c ? `https://maps.apple.com/?ll=${c.latitude.toFixed(5)},${c.longitude.toFixed(5)}` : '(location unavailable)';
-  const msg = `Dark Alley alert: I may be in danger. ${classify()}. My location: ${loc}. Please call me now.`;
   if (!S.contacts.length) log('alert', 'Level 2 reached, but you have no trusted contacts yet. Add one in Contacts.');
+  if (server()) { SRV.creating = createIncident(); await SRV.creating; return; }
+  const c = await where(), type = classify();
+  const loc = c ? `https://maps.apple.com/?ll=${c.latitude.toFixed(5)},${c.longitude.toFixed(5)}` : '(location unavailable)';
+  const msg = `Dark Alley alert: I may be in danger. ${type}. My location: ${loc}. Please call me now.`;
   S.contacts.forEach(k => log('alert', `SIMULATED text to ${k.name} (${k.phone}): “${msg}”`));
-  log('alert', 'No real text was sent. This is test mode.');
+  log('alert', 'No real text was sent. Set up the alert server in Settings to send real texts.');
+}
+// starts the alert on the server: texts contacts and opens the live location page
+async function createIncident() {
+  const c = await where(), type = classify();
+  try {
+    const d = await api('/api/incidents', { body: { name: S.me || 'Your contact', phone: S.myPhone, type, contacts: S.contacts.map(k => ({ name: k.name, phone: k.phone })), ...(c ? { lat: c.latitude, lng: c.longitude, acc: c.accuracy } : {}) } });
+    if (!ST.alerted) { api(`/api/incidents/${d.id}/cancel`, { token: d.token }).catch(() => {}); return null; } // cancelled while sending
+    SRV.inc = { id: d.id, token: d.token, url: d.url };
+    (d.results || []).forEach(r => log('alert', r.ok ? (r.simulated ? `Server is in log-only mode, so ${r.name} was not really texted.` : `Texted ${r.name} your live location.`) : `Could not text ${r.name}: ${r.error}`));
+    log('alert', `Live location page: ${d.url}`);
+    streamLoc();
+    const failed = (d.results || []).filter(r => !r.ok || r.simulated).length;
+    if (failed) backup(`${(d.results || []).some(r => r.simulated) ? 'The server can’t send texts yet.' : 'Some texts failed.'} <a href="${esc(smsLink(S.contacts.map(k => k.phone), `I may be in danger (${type}). Live location: ${d.url}`))}">Text my contacts myself</a>`);
+    return SRV.inc;
+  } catch (e) {
+    log('alert', `Could not reach the alert server (${e.message}). Tap the red bar to text your contacts yourself.`);
+    const loc = c ? ` My location: https://maps.apple.com/?ll=${c.latitude.toFixed(5)},${c.longitude.toFixed(5)}` : '';
+    backup(`Alert server unreachable. <a href="${esc(smsLink(S.contacts.map(k => k.phone), `I may be in danger (${type}).${loc} Please call me now.`))}">Text my contacts now</a>`);
+    return null;
+  }
 }
 async function dispatch() {
   if (ST.dispatched) return; ST.dispatched = true;
+  if (server()) {
+    if (!SRV.creating) { ST.alerted = true; SRV.creating = createIncident(); }
+    const inc = await SRV.creating;
+    if (inc) {
+      try {
+        const r = await api(`/api/incidents/${inc.id}/dispatch`, { token: inc.token, body: { kind: 'police' } });
+        if (r.ok && r.mode === 'live') log('dispatch', 'Emergency help requested. A Noonlight dispatcher will call you and send police to your live location.');
+        else if (r.ok) log('dispatch', 'Practice dispatch sent to Noonlight’s test server. NO real police were sent. Call 911 if you need help.');
+        else { log('dispatch', `Emergency dispatch did not go through: ${r.error} Call 911 yourself.`); backup('Emergency dispatch is not on. <a href="tel:911">Call 911</a>'); }
+      } catch (e) { log('dispatch', `Emergency dispatch failed (${e.message}). Call 911 yourself.`); backup('Emergency dispatch failed. <a href="tel:911">Call 911</a>'); }
+      releaseRecordings('an emergency was dispatched');
+      return;
+    }
+    log('dispatch', 'Could not reach the alert server to ask for emergency help. Call 911 yourself.');
+    backup('Could not ask for help. <a href="tel:911">Call 911</a>');
+    return;
+  }
   const c = await where();
   log('dispatch', `SIMULATED emergency dispatch: type “${classify()}”, location ${c ? c.latitude.toFixed(5) + ', ' + c.longitude.toFixed(5) : 'unavailable'}, live recording attached. No real 911 or monitoring center was contacted.`);
   releaseRecordings('an emergency was dispatched');
@@ -273,7 +373,11 @@ function resetAll(how) {
   const wasAlerted = ST.alerted;
   stopCountdown();
   if (ST.level || ST.score) log('cancel', `Cancelled by ${how}. Back to all clear.`);
-  if (wasAlerted) S.contacts.forEach(k => log('cancel', `SIMULATED text to ${k.name}: “False alarm, I’m safe now.”`));
+  const inc = SRV.inc; SRV.inc = null; SRV.creating = null; stopStream(); hideBackup();
+  if (inc) api(`/api/incidents/${inc.id}/cancel`, { token: inc.token })
+    .then(r => { log('cancel', `Texted your contacts that you’re safe.${r.noonlight ? ' The Noonlight request was cancelled.' : ''}`); })
+    .catch(e => { log('cancel', `Could not tell the server you’re safe (${e.message}). Text your contacts yourself.`); backup(`Tell your contacts you’re safe: <a href="${esc(smsLink(S.contacts.map(k => k.phone), 'False alarm, I’m safe now.'))}">Send text</a>`); });
+  else if (wasAlerted && !server()) S.contacts.forEach(k => log('cancel', `SIMULATED text to ${k.name}: “False alarm, I’m safe now.”`));
   for (const k in recent) delete recent[k];
   ST.level = ST.shown = 0; ST.score = 0; ST.hits = []; ST.alerted = ST.dispatched = ST.released = false; ST.incident = null;
   if (audioRec) { audioRec.unlock(); if (!videoRec || !videoRec.on) { audioRec.stop(); audioRec = null; stopComposer(); } }
@@ -425,7 +529,7 @@ async function startMonitor() {
   if (S.announce && mode === 'ride') speak(S.announceText);
   try { wake = await navigator.wakeLock.request('screen'); } catch {}
   if (NATIVE) startNativeSpeech(); else if (SR) startSpeech();
-  try { if (navigator.geolocation && LOC.watch == null) LOC.watch = navigator.geolocation.watchPosition(p => { LOC.c = p.coords; LOC.t = Date.now(); }, () => {}, { enableHighAccuracy: true, maximumAge: 10000 }); } catch {}
+  watchLoc();
   if (S.shout && !NATIVE) startTone(await getMic());
   log('info', SR ? 'Monitor started. Listening for phrases.' : 'Monitor started, but this browser cannot turn speech into text. Use the test box.');
 }
@@ -776,10 +880,18 @@ $('simChips').addEventListener('click', e => {
 
 /* ---------- contacts ---------- */
 function renderContacts() {
-  $('contactList').innerHTML = S.contacts.length ? S.contacts.map((c, i) => `<div class="item"><div class="t"><b>${esc(c.name)}${c.release ? '<span class="tag">Release if missing</span>' : ''}</b><small>${esc(c.phone)} · <button class="x" style="width:auto;height:auto;font-size:13px;color:#9fd0ff;padding:4px 0" data-rel="${i}">${c.release ? 'Remove release access' : 'Allow release if missing'}</button></small></div><a class="btn sm ghost" style="display:inline-flex;align-items:center;text-decoration:none;border-radius:12px;border:1px solid var(--line);color:var(--ink);padding:0 12px;min-height:40px;font-size:14px" href="sms:${esc(c.phone.replace(/[^\d+]/g, ''))}&body=${encodeURIComponent('Hi! I added you as a trusted contact in my Dark Alley safety app (test).')}">Test text</a><button class="x" data-rmc="${i}" aria-label="Remove ${esc(c.name)}">×</button></div>`).join('')
+  $('contactList').innerHTML = S.contacts.length ? S.contacts.map((c, i) => `<div class="item"><div class="t"><b>${esc(c.name)}${c.release ? '<span class="tag">Release if missing</span>' : ''}</b><small>${esc(c.phone)} · <button class="x" style="width:auto;height:auto;font-size:13px;color:#9fd0ff;padding:4px 0" data-rel="${i}">${c.release ? 'Remove release access' : 'Allow release if missing'}</button></small></div><a class="btn sm ghost" style="display:inline-flex;align-items:center;text-decoration:none;border-radius:12px;border:1px solid var(--line);color:var(--ink);padding:0 12px;min-height:40px;font-size:14px" data-test="${i}" href="sms:${esc(c.phone.replace(/[^\d+]/g, ''))}&body=${encodeURIComponent('Hi! I added you as a trusted contact in my Dark Alley safety app (test).')}">Test text</a><button class="x" data-rmc="${i}" aria-label="Remove ${esc(c.name)}">×</button></div>`).join('')
     : '<p class="note" style="margin:0">No contacts yet. Add the person you would want texted first.</p>';
 }
-$('contactList').addEventListener('click', e => {
+$('contactList').addEventListener('click', async e => {
+  const a = e.target.closest('a[data-test]');
+  if (a && server()) {
+    e.preventDefault();
+    const k = S.contacts[+a.dataset.test];
+    try { await api('/api/test-text', { body: { phone: k.phone, contactName: k.name, name: S.me } }); log('info', `Sent ${k.name} a real welcome text from the alert server.`); a.textContent = 'Sent ✓'; }
+    catch (err) { log('info', `Could not text ${k.name}: ${err.message}`); a.textContent = 'Failed'; }
+    return;
+  }
   const i = e.target.dataset.rmc; if (i != null) { S.contacts.splice(+i, 1); save(); renderContacts(); }
   const r = e.target.dataset.rel; if (r != null) { S.contacts[+r].release = !S.contacts[+r].release; save(); renderContacts(); }
 });
@@ -810,6 +922,22 @@ binds.forEach(([id, key, prop]) => {
   $(id)[prop] = S[key];
   $(id).addEventListener('change', e => { const v = e.target[prop]; S[key] = prop === 'value' && /Sec$/.test(key) ? +v : v; save(); renderBuf(); });
 });
+[['sMe', 'me'], ['sMyPhone', 'myPhone'], ['sServer', 'server']].forEach(([id, key]) => {
+  $(id).value = S[key] || '';
+  $(id).addEventListener('change', e => { S[key] = e.target.value.trim(); save(); renderServer(); });
+});
+$('srvCheck').addEventListener('click', async () => {
+  S.server = $('sServer').value.trim(); save();
+  if (!server()) { renderServer(); return; }
+  renderServer('Checking…');
+  try {
+    const h = await api('/api/health', { method: 'GET' });
+    const sms = !h.smsReady ? 'Texting is not set up on the server yet.' : h.sms === 'log' ? 'Connected, but the server is in log-only mode: no real texts yet.' : 'Connected. Real texts are on.';
+    const nl = h.noonlight === 'live' ? ' Emergency dispatch is LIVE (real police).' : h.noonlight === 'sandbox' ? ' Emergency dispatch is practice-only (no real police).' : ' Emergency dispatch is off.';
+    renderServer(sms + nl + (S.me && S.myPhone ? '' : ' Add your name and number above.'));
+  } catch (e) { renderServer('Could not connect: ' + e.message); }
+});
+$('backup').addEventListener('click', e => { if (e.target.tagName !== 'A') hideBackup(); });
 $('clearLog').addEventListener('click', () => { LOG = []; try { localStorage.removeItem('da.log'); } catch {} renderLog(); });
 
 /* ---------- check-in mode ---------- */
@@ -879,6 +1007,6 @@ $('envWarn').innerHTML = warn.map(w => `<div class="warn">${esc(w)}</div>`).join
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 
-renderDial(); renderContacts(); renderPhrases(); renderLog(); renderClips(); listCameras();
+renderDial(); renderContacts(); renderServer(); renderPhrases(); renderLog(); renderClips(); listCameras();
 if (S.vision) setTimeout(() => loadVision().catch(() => {}), 500);   // get the video AI ready before the camera opens
 }
