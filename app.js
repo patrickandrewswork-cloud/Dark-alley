@@ -499,28 +499,49 @@ function stopComposer() { if (comp) { clearInterval(comp.timer); comp.out.getVid
    Uses a small object-detection model (COCO-SSD) that runs on the phone. It can see people,
    knives and bats, and notices someone coming at the camera fast. It cannot recognise guns:
    that needs a custom-trained model later. */
-const VIS = { det: null, timer: null, hist: [], text: '' };
+const VIS = { det: null, timer: null, hist: [], text: '', loading: null, run: 0 };
+// Bundled with the app (vendor/) so it starts in a second or two with no download. The CDN is
+// only a fallback if the bundled copy is missing.
+const TF_LOCAL = 'vendor/tf.min.js', COCO_LOCAL = 'vendor/coco-ssd.min.js', MODEL_LOCAL = 'vendor/ssdlite/model.json';
 const TF_URL = 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js';
 const COCO_URL = 'https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js';
-function loadScript(src) { return new Promise((res, rej) => { if (document.querySelector(`script[src="${src}"]`)) return res(); const sc = document.createElement('script'); sc.src = src; sc.onload = res; sc.onerror = () => rej(new Error('could not load ' + src)); document.head.appendChild(sc); }); }
+function loadScript(src) { return new Promise((res, rej) => { if (document.querySelector(`script[src="${src}"]`)) return res(); const sc = document.createElement('script'); sc.src = src; sc.onload = res; sc.onerror = () => { sc.remove(); rej(new Error('could not load ' + src)); }; document.head.appendChild(sc); }); }
 function visPill(t) { const el = $('visPill'); el.hidden = !t; el.textContent = t; }
+// Loads the model once and keeps it. Called at app start so it is ready before the camera opens.
+function loadVision() {
+  if (VIS.loading) return VIS.loading;
+  VIS.loading = (async () => {
+    try { await loadScript(TF_LOCAL); await loadScript(COCO_LOCAL); }
+    catch { await loadScript(TF_URL); await loadScript(COCO_URL); }
+    try { await window.tf.ready(); window.tf.env().set('WEBGL_DELETE_TEXTURE_THRESHOLD', 0); } catch {}
+    let det;
+    try { det = await window.cocoSsd.load({ base: 'lite_mobilenet_v2', modelUrl: MODEL_LOCAL }); }
+    catch { det = await window.cocoSsd.load({ base: 'lite_mobilenet_v2' }); }
+    VIS.det = det;
+    return det;
+  })();
+  VIS.loading.catch(() => { VIS.loading = null; });
+  return VIS.loading;
+}
 async function startVision(video) {
   if (!S.vision) return;
+  const run = ++VIS.run;
   try {
-    visPill('Video AI loading…');
-    if (!VIS.det) { await loadScript(TF_URL); await loadScript(COCO_URL); VIS.det = await window.cocoSsd.load({ base: 'lite_mobilenet_v2' }); }
-    if (!rideStream) return;
+    if (!VIS.det) visPill('Video AI getting ready…');
+    await loadVision();
+    if (!rideStream || run !== VIS.run) return;
     log('info', 'Video AI is watching the camera.');
+    visPill('Video AI: watching');
     VIS.hist = []; clearInterval(VIS.timer);
     let busy = false;
     VIS.timer = setInterval(async () => {
-      if (busy || !video.videoWidth) return; busy = true;
+      if (busy || !video.videoWidth || document.hidden) return; busy = true;
       try { seeFrame(await VIS.det.detect(video, 10, 0.5), video.videoWidth * video.videoHeight); } catch {}
       busy = false;
     }, 700);
-  } catch (e) { visPill('Video AI unavailable'); log('info', 'Video AI could not start: ' + e.message); }
+  } catch (e) { if (run === VIS.run) visPill('Video AI unavailable'); log('info', 'Video AI could not start: ' + e.message); }
 }
-function stopVision() { clearInterval(VIS.timer); VIS.timer = null; VIS.text = ''; visPill(''); }
+function stopVision() { VIS.run++; clearInterval(VIS.timer); VIS.timer = null; VIS.text = ''; visPill(''); }
 function seeFrame(preds, area) {
   const people = preds.filter(p => p.class === 'person');
   const weapons = preds.filter(p => ['knife', 'baseball bat', 'scissors'].includes(p.class));
@@ -652,7 +673,15 @@ const MODES = {
   alley: { title: 'Dark Alley Mode', facing: 'environment', note: 'Hold your phone with the back camera facing ahead, or keep it in a chest pocket with the lens out. Wearing smart glasses? Pick them under Camera and they see what you see. The AI listens and watches. Say your code phrase or safe word any time.' },
   ride: { title: 'Ride Mode', facing: 'user', note: 'Mount your phone on the dash with the screen facing the cabin. The front camera records the car like a dash cam while the AI listens.' }
 };
-async function startMode(m) {
+// Mode taps are handled one at a time. Tapping back and forth quickly used to open several
+// cameras at once, which can run the phone out of memory and blank the screen.
+let modeBusy = Promise.resolve(), wantMode = null;
+function startMode(m) {
+  wantMode = m;
+  modeBusy = modeBusy.then(() => wantMode === m ? doStartMode(m) : null).catch(e => log('info', 'Camera switch failed: ' + e.message));
+  return modeBusy;
+}
+async function doStartMode(m) {
   const M = MODES[m]; if (!M) return;
   if (rideStream && mode === m) { showView('ride'); return; }
   if (rideStream) stopRide(true);
@@ -711,7 +740,7 @@ function renderBuf() {
   $('bufPill').textContent = videoRec.keep ? 'Saving everything' : `Buffer ${Math.round(videoRec.bufferedSec())}s of ${S.bufSec}s`;
   renderDial();
 }
-$('rideBtn').addEventListener('click', () => rideStream ? stopRide() : startMode(mode || 'alley'));
+$('rideBtn').addEventListener('click', () => { if (rideStream) { wantMode = null; modeBusy = modeBusy.then(() => rideStream && stopRide()); } else startMode(mode || 'alley'); });
 $('flipBtn').addEventListener('click', async () => {
   facing = facing === 'user' ? 'environment' : 'user';
   if (!rideStream) return;
@@ -851,4 +880,5 @@ $('envWarn').innerHTML = warn.map(w => `<div class="warn">${esc(w)}</div>`).join
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 
 renderDial(); renderContacts(); renderPhrases(); renderLog(); renderClips(); listCameras();
+if (S.vision) setTimeout(() => loadVision().catch(() => {}), 500);   // get the video AI ready before the camera opens
 }
