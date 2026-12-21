@@ -18,3 +18,9 @@ open ios/App/App.xcodeproj
 ```
 
 Bundle id: `com.patrickandrews.darkalley`. Set your team under Signing & Capabilities, then Product › Archive › Distribute App › TestFlight.
+
+## Cameras: phone, outside cameras, smart glasses
+
+Camera mode has one camera slot (`openSource()` in `app.js`). Pick under Camera: the phone camera, any other camera the phone can see (USB or clip-on), smart glasses (iPhone app with glasses support), or "Glasses demo", which sends the phone camera through the same frame path real glasses use. Sound always comes from the phone mic. If an outside camera drops, the app switches to the phone camera without stopping the recording.
+
+Meta glasses support is opt-in and not part of the TestFlight build: see `native/glasses/README.md` (`npm run ios:glasses`).
