@@ -17,13 +17,15 @@ const DEFAULTS = {
     ['drop the phone',3],['drop your phone',3],['put the phone down',3],['hands up',3],['put your hands up',3],
     ['dont move',3],['empty your pockets',3],['give me your',2],['give me the',2],['get out of the car',2],
     ['ill kill you',3],['i will kill you',3],['ill shoot',3],['gun',2],['knife',2],['nobody has to get hurt',3],
-    ['get off me',3],['please dont hurt me',3],['dont hurt me',3],['please stop',2],['let me go',3],['im scared',2],['no no no',2],['somebody help',3],['leave me alone',2],['where are you taking me',2],['let me out',2],['help',2],['shut up',1],['stop',1]
+    ['get off me',3],['please dont hurt me',3],['dont hurt me',3],['please stop',2],['let me go',3],['im scared',2],['no no no',2],['somebody help',3],['leave me alone',2],['where are you taking me',2],['let me out',2],['call the police',7],['call 911',7],['call nine one one',7],['call the cops',7],['help help help',7],['help help',4],['help me',3],['help',2],['shut up',1],['stop',1]
   ].map(([phrase, w]) => ({ phrase, w })),
   announce: true,
   announceText: 'For everyone’s safety, this ride is being recorded.',
   shout: true,
   discreet: true,
-  cancelSec: 10,
+  cancelSec: 5,
+  pin: '1234',
+  duressPin: '9999',
   bufSec: 120,
   vision: true,
   camSrc: 'phone'
@@ -35,6 +37,14 @@ if (!S.v2) {
   const have = new Set(S.threats.map(t => norm(t.phrase)));
   DEFAULTS.threats.forEach(t => { if (!have.has(norm(t.phrase))) S.threats.push({ ...t }); });
   S.v2 = true;
+  try { localStorage.setItem('da.v1', JSON.stringify(S)); } catch {}
+}
+// v3: "call the police" and repeated "help" go straight to the top, 5 second cancel window
+if (!S.v3) {
+  const have = new Set(S.threats.map(t => norm(t.phrase)));
+  DEFAULTS.threats.forEach(t => { if (!have.has(norm(t.phrase))) S.threats.push({ ...t }); });
+  if (+S.cancelSec === 10) S.cancelSec = 5;
+  S.v3 = true;
   try { localStorage.setItem('da.v1', JSON.stringify(S)); } catch {}
 }
 const save = () => { try { localStorage.setItem('da.v1', JSON.stringify(S)); } catch {} };
@@ -181,6 +191,7 @@ function classify() {
   if (/taking me|let me out/.test(t)) return 'Possible kidnapping';
   if (/get off me|leave me alone|hurt me|let me go|scared|please stop/.test(t)) return 'Possible assault';
   if (/phone|hands up|pockets|give me|dont move/.test(t)) return 'Possible robbery';
+  if (/police|911|nine one one|cops|help/.test(t)) return 'Cry for help, possible assault';
   if (/shout/.test(t)) return 'Loud argument';
   return 'Unknown threat';
 }
@@ -228,6 +239,8 @@ function startCountdown() {
   $('cdText').textContent = `Say your safe word “${S.safeWord}” or tap cancel to stop.`;
   if (ST.countdown) return; // already running: the title now shows the higher level
   let left = S.cancelSec; $('cdN').textContent = left; $('cd').classList.add('on');
+  $('cdPin').hidden = true; $('cdCancel').hidden = false; $('cdPinIn').value = '';
+  try { localStorage.daPending = JSON.stringify({ level: ST.level, at: Date.now(), why: classify() }); } catch {}
   vibrate([200, 100, 200]);
   ST.countdown = setInterval(() => {
     left--; $('cdN').textContent = left;
@@ -238,7 +251,28 @@ function startCountdown() {
     }
   }, 1000);
 }
-function stopCountdown() { clearInterval(ST.countdown); ST.countdown = null; $('cd').classList.remove('on'); }
+function stopCountdown() { clearInterval(ST.countdown); ST.countdown = null; $('cd').classList.remove('on'); try { localStorage.removeItem('daPending'); } catch {} }
+// Send right away, skipping what is left of the countdown.
+function sendNow(why) {
+  if (!ST.countdown) return;
+  log('alert', `Sending now: ${why}.`);
+  stopCountdown();
+  if (ST.level >= 2) sendAlert();
+  if (ST.level >= 3) dispatch();
+}
+// If the phone is knocked away, locked or the app is closed during a countdown, nobody can cancel
+// it, so the alert goes out at once instead of waiting.
+document.addEventListener('visibilitychange', () => { if (document.hidden) sendNow('the app left the screen during the countdown'); });
+addEventListener('pagehide', () => sendNow('the app was closed during the countdown'));
+// Duress PIN: looks exactly like a normal cancel, but the alert goes out quietly.
+function duress() {
+  const lvl = Math.max(ST.level, 2);
+  stopCountdown();
+  ST.level = Math.max(ST.level, 3); ST.shown = 0;
+  log('code', 'Duress PIN entered. Screen shows all clear while help is sent quietly.');
+  sendAlert(); if (lvl >= 2) dispatch();
+  renderDial();
+}
 
 function where() {
   if (LOC.c && Date.now() - LOC.t < 60000) return Promise.resolve(LOC.c);
@@ -312,7 +346,7 @@ function hear(text, final, from = 0) {
   hits.filter(t => !hits.some(o => o !== t && norm(o.phrase).length > norm(t.phrase).length && norm(o.phrase).includes(norm(t.phrase))))
     .forEach(t => {
       if (!once('t:' + t.phrase)) return;
-      const f = S.shout ? toneFactor() : 1, w = Math.round(+t.w * f * 10) / 10;
+      const f = S.shout ? (+t.w >= 4 ? Math.max(1, toneFactor()) : toneFactor()) : 1, w = Math.round(+t.w * f * 10) / 10;
       addThreat(w, t.phrase, f === 1 ? '' : ` in ${toneNow() === 'agitated' ? 'an' : 'a'} ${toneNow()} voice, so it counted ${f === 0.5 ? 'half' : 'extra'}`);
     });
 }
@@ -549,6 +583,8 @@ async function startVision(video) {
 // next launch says so and, for the video AI, turns it off so the camera still works.
 function crumb(step) { try { if (step) localStorage.daCrumb = step; else localStorage.removeItem('daCrumb'); } catch {} }
 function checkCrumb() {
+  let p = null; try { p = JSON.parse(localStorage.daPending || 'null'); localStorage.removeItem('daPending'); } catch {}
+  if (p) log('dispatch', `The app closed during a level ${p.level} countdown (${p.why}). SIMULATED: ${p.level >= 3 ? 'emergency dispatch and ' : ''}texts to your trusted contacts were sent anyway. No real 911 or texts in test mode.`);
   let c = ''; try { c = localStorage.daCrumb || ''; localStorage.removeItem('daCrumb'); } catch {}
   if (!c) return;
   if (c === 'vision' && S.vision) { S.vision = false; save(); $('sVision').checked = false; log('info', 'The app restarted while the video AI was starting, so the video AI is turned off for now. The camera and listening still work. You can turn it back on in Settings.'); }
@@ -775,7 +811,19 @@ $('saveBufBtn').addEventListener('click', () => { if (!videoRec) return; const n
 /* ---------- monitor controls ---------- */
 $('monBtn').addEventListener('click', () => { if (ST.listening) { if (rideStream) stopRide(); stopMonitor(); } else startMonitor(); });
 $('safeBtn').addEventListener('click', () => resetAll('the reset button'));
-$('cdCancel').addEventListener('click', () => resetAll('the cancel button'));
+$('cdCancel').addEventListener('click', () => {
+  if (!S.pin) { resetAll('the cancel button'); return; }
+  $('cdCancel').hidden = true; $('cdPin').hidden = false; $('cdPinIn').value = ''; $('cdPinIn').focus();
+});
+function tryPin() {
+  const v = $('cdPinIn').value.trim(); if (!v) return;
+  if (S.duressPin && v === S.duressPin) { duress(); return; }
+  if (v === S.pin) { resetAll('PIN'); return; }
+  $('cdPinIn').value = ''; $('cdPinMsg').textContent = 'Wrong PIN. Still counting.'; vibrate(200);
+}
+$('cdPinOk').addEventListener('click', tryPin);
+$('cdPinIn').addEventListener('keydown', e => { if (e.key === 'Enter') tryPin(); });
+$('cdPinIn').addEventListener('input', () => { $('cdPinMsg').textContent = ''; const v = $('cdPinIn').value; if (v.length >= 4 && (v === S.pin || v === S.duressPin)) tryPin(); });
 $('panicBtn').addEventListener('click', () => { ST.hits.push('panic button'); log('dispatch', 'Panic button pressed.'); raise(3, { silent: false, why: 'panic button' }); });
 const simSay = () => { const t = $('simText').value.trim(); if (t) { hear(t, true); $('simText').value = ''; $('simText').blur(); scrollTo({ top: 0, behavior: 'smooth' }); } };
 $('simGo').addEventListener('click', simSay);
@@ -822,7 +870,7 @@ $('tAdd').addEventListener('click', () => { const p = $('tText').value.trim(); i
 $('safeWord').addEventListener('change', e => { const v = e.target.value.trim(); if (v) { S.safeWord = v; save(); renderChips(); } });
 
 /* ---------- settings ---------- */
-const binds = [['sAnnounce', 'announce', 'checked'], ['sShout', 'shout', 'checked'], ['sDiscreet', 'discreet', 'checked'], ['sVision', 'vision', 'checked'], ['sAnnText', 'announceText', 'value'], ['sCancel', 'cancelSec', 'value'], ['sBuf', 'bufSec', 'value']];
+const binds = [['sAnnounce', 'announce', 'checked'], ['sShout', 'shout', 'checked'], ['sDiscreet', 'discreet', 'checked'], ['sVision', 'vision', 'checked'], ['sAnnText', 'announceText', 'value'], ['sCancel', 'cancelSec', 'value'], ['sPin', 'pin', 'value'], ['sDuress', 'duressPin', 'value'], ['sBuf', 'bufSec', 'value']];
 binds.forEach(([id, key, prop]) => {
   $(id)[prop] = S[key];
   $(id).addEventListener('change', e => { const v = e.target[prop]; S[key] = prop === 'value' && /Sec$/.test(key) ? +v : v; save(); renderBuf(); });

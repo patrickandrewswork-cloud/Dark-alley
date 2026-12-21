@@ -75,6 +75,7 @@ label{display:block;font-size:13px;color:var(--dim);margin:10px 0 4px}
 #cd h2{font-size:26px;margin:10px 0 6px}
 #cd p{color:#ffb9bf;margin:0 0 24px;max-width:340px}
 #cd button{max-width:340px}
+#cdPin{width:100%;max-width:340px}#cdPin input{width:100%;font-size:28px;text-align:center;padding:12px;border-radius:14px;border:1px solid #ffb9bf55;background:#0d1014;color:#fff;margin-bottom:12px;letter-spacing:6px}#cdPin p{margin:10px 0 0}
 #ci{position:fixed;inset:0;z-index:19;background:#0d1014f5;display:none;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px}
 #ci.on{display:flex}#ci .n{font-size:64px;font-weight:800;color:var(--l1);font-variant-numeric:tabular-nums}
 #ci h2{font-size:28px;margin:6px 0}#ci p{color:var(--dim);max-width:340px;margin:0 0 22px}#ci .big{max-width:340px}
@@ -218,7 +219,7 @@ button.btn.on{background:var(--ink);color:#0d1014}
   <div class="card">
     <p class="note" style="margin-top:0">Words from other people that raise the threat level. Higher weight raises it faster.</p>
     <div id="threatList"></div>
-    <div class="row" style="margin-top:10px"><input id="tText" placeholder="Add a phrase" autocomplete="off"><select id="tW" class="fit" style="width:110px"><option value="1">Weight 1</option><option value="2" selected>Weight 2</option><option value="3">Weight 3</option></select><button class="btn fit" id="tAdd">Add</button></div>
+    <div class="row" style="margin-top:10px"><input id="tText" placeholder="Add a phrase" autocomplete="off"><select id="tW" class="fit" style="width:110px"><option value="1">Weight 1</option><option value="2" selected>Weight 2</option><option value="3">Weight 3</option><option value="7">Straight to top</option></select><button class="btn fit" id="tAdd">Add</button></div>
   </div>
 </section>
 
@@ -233,6 +234,8 @@ button.btn.on{background:var(--ink);color:#0d1014}
     <label for="sAnnText">Announcement</label><input id="sAnnText" autocomplete="off">
     <div class="row">
       <div><label for="sCancel">Cancel window</label><select id="sCancel"><option value="5">5 seconds</option><option value="10">10 seconds</option><option value="15">15 seconds</option><option value="30">30 seconds</option></select></div>
+      <div><label for="sPin">Cancel PIN</label><input id="sPin" inputmode="numeric" maxlength="8" placeholder="none"></div>
+      <div><label for="sDuress">Duress PIN (looks like cancel, sends help quietly)</label><input id="sDuress" inputmode="numeric" maxlength="8" placeholder="none"></div>
       <div><label for="sBuf">Rolling buffer</label><select id="sBuf"><option value="60">1 minute</option><option value="120">2 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option></select></div>
     </div>
   </div>
@@ -253,10 +256,15 @@ button.btn.on{background:var(--ink);color:#0d1014}
 </div>
 
 <div id="cd" role="alertdialog" aria-live="assertive">
-  <div class="n" id="cdN">10</div>
+  <div class="n" id="cdN">5</div>
   <h2 id="cdTitle">Texting your contacts</h2>
   <p id="cdText">Say your safe word or tap cancel to stop.</p>
   <button class="big" id="cdCancel">Cancel, I'm safe</button>
+  <div id="cdPin" hidden>
+    <input id="cdPinIn" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" maxlength="8" placeholder="Enter PIN to cancel" aria-label="PIN">
+    <button class="big" id="cdPinOk">Cancel alert</button>
+    <p id="cdPinMsg" aria-live="polite"></p>
+  </div>
 </div>
 
 <nav id="nav">
