@@ -1,4 +1,6 @@
-/* Dark Alley prototype. Test mode only: no real texts, calls, 911 or monitoring centers are ever contacted. */
+/* Dark Alley prototype. Without an alert server everything is simulated. With one (Settings > Alert server),
+   contacts get real texts with a live location link, and level 3 opens a Noonlight alarm on the server
+   (practice/sandbox unless the server owner turns live dispatch on). */
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -28,7 +30,10 @@ const DEFAULTS = {
   duressPin: '9999',
   bufSec: 120,
   vision: true,
-  camSrc: 'phone'
+  camSrc: 'phone',
+  me: '',
+  myPhone: '',
+  server: ''
 };
 let S;
 try { S = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('da.v1') || '{}')); } catch { S = { ...DEFAULTS }; }
@@ -96,7 +101,8 @@ async function renderClips() {
   $('clips').innerHTML = list.map(c => {
     const u = URL.createObjectURL(c.blob); urls.push(u);
     const media = c.kind === 'video' ? `<video controls playsinline src="${u}"></video>` : `<audio controls src="${u}"></audio>`;
-    return `<div class="clip"><div class="row"><b style="font-size:14px">${esc(c.label)}</b><small class="fit" style="color:var(--dim)">${new Date(c.t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' })}</small></div>${media}<div class="row"><button class="btn sm ghost fit" data-share="${c.id}">Share</button><button class="btn sm ghost fit" data-del="${c.id}">Delete</button></div></div>`;
+    const where = c.cloud ? '☁ Backed up to your private cloud' : c.keep ? 'Kept · waiting to back up' : c.inc ? 'On this phone only · deleted after a safe trip' : '';
+    return `<div class="clip"><div class="row"><b style="font-size:14px">${esc(c.label)}${where ? `<br><small style="color:var(--dim);font-weight:400">${where}</small>` : ''}</b><small class="fit" style="color:var(--dim)">${new Date(c.t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' })}</small></div>${media}<div class="row"><button class="btn sm ghost fit" data-share="${c.id}">Share</button><button class="btn sm ghost fit" data-del="${c.id}">Delete</button></div></div>`;
   }).join('');
 }
 $('clips').addEventListener('click', async e => {
@@ -126,10 +132,16 @@ class Rolling {
     if (!this.on) return;
     const mime = pickMime(this.kind); if (mime === null) { log('info', 'Recording is not supported in this browser.'); this.on = false; return; }
     let r;
-    try { r = new MediaRecorder(this.stream, mime ? { mimeType: mime } : {}); } catch (e) { log('info', 'Recorder failed to start: ' + e.message); this.on = false; return; }
+    // 720p at about 1.2 Mbps: roughly 9 MB a minute, clear enough for faces and plates
+    const opts = this.kind === 'video' ? { videoBitsPerSecond: 1200000, audioBitsPerSecond: 64000 } : { audioBitsPerSecond: 64000 };
+    try { r = new MediaRecorder(this.stream, mime ? { mimeType: mime, ...opts } : opts); } catch (e) { log('info', 'Recorder failed to start: ' + e.message); this.on = false; return; }
     const chunks = [];
     r.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
-    r.onstop = () => { if (chunks.length) this.push({ t: Date.now(), blob: new Blob(chunks, { type: r.mimeType || chunks[0].type }) }); };
+    r.onstop = () => {
+      const fl = r.flush; if (!chunks.length) return;
+      const seg = { t: Date.now(), blob: new Blob(chunks, { type: r.mimeType || chunks[0].type }) };
+      if (fl) this.store(seg, fl.label, fl); else this.push(seg);
+    };
     r.start(); this.r = r;
     this.timer = setTimeout(() => { try { r.stop(); } catch {} this.next(); }, this.seg);
   }
@@ -140,24 +152,71 @@ class Rolling {
     while (this.buf.length > max) this.buf.shift();
     this.onChange();
   }
-  store(s, label) {
-    putClip({ t: s.t, kind: this.kind, label, blob: s.blob });
-    backupLog();
+  store(s, label, o = {}) {
+    // incident clips wait on the phone; they go to the cloud once an alert screen has shown,
+    // and are deleted at the end of a safe trip if one never did. Manual saves (o.manual) and
+    // the last piece of a kept incident (o.inc) are always kept.
+    const keep = !!(o.manual || o.inc || VAULT.keep);
+    putClip({ t: s.t, kind: this.kind, label, blob: s.blob, inc: o.manual ? null : (o.inc || VAULT.inc), keep, cloud: false }).then(() => { if (keep) uploadSoon(); });
+  }
+  // finish the segment being recorded right now and keep it (used when a kept alert is cancelled)
+  flushNow(inc) {
+    if (!this.keep || !this.r || this.r.state !== 'recording') return;
+    this.r.flush = { label: this.keep, inc }; clearTimeout(this.timer);
+    try { this.r.stop(); } catch {}
+    this.next();
   }
   lock(label) { this.keep = label; this.buf.splice(0).forEach(s => this.store(s, label)); this.onChange(); }
   unlock() { this.keep = null; this.onChange(); }
   saveNow(label) {
-    const n = this.buf.length; this.buf.splice(0).forEach(s => this.store(s, label));
-    if (this.r && this.r.state === 'recording') { const old = this.keep; this.keep = label; try { this.r.stop(); } catch {} clearTimeout(this.timer); setTimeout(() => { this.keep = old; }, 400); this.next(); }
+    const n = this.buf.length; this.buf.splice(0).forEach(s => this.store(s, label, { manual: true }));
+    if (this.r && this.r.state === 'recording') { this.r.flush = { label, manual: true }; try { this.r.stop(); } catch {} clearTimeout(this.timer); this.next(); }
     return n;
   }
   bufferedSec() { return this.buf.length * this.seg / 1000; }
   stop() { this.on = false; clearTimeout(this.timer); try { if (this.r && this.r.state !== 'inactive') this.r.stop(); } catch {} }
 }
-let backupTimer = null;
-function backupLog() {
-  clearTimeout(backupTimer);
-  backupTimer = setTimeout(() => log('info', 'Recording saved on this phone and marked for cloud backup (simulated upload).'), 1500);
+/* ---------- private cloud vault ----------
+   Until an alert screen shows, incident recordings stay on the phone only. The moment one shows
+   (even if it's cancelled), everything from that incident is kept and uploaded, and new segments
+   upload as they're recorded. */
+const VAULT = { inc: null, keep: false, busy: false, timer: null, warned: false };
+if (!S.deviceKey) { S.deviceKey = Array.from(crypto.getRandomValues(new Uint8Array(24)), b => 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 56]).join(''); save(); }
+async function updClip(c) {
+  try { const d = await db(); await new Promise((res, rej) => { const tx = d.transaction('clips', 'readwrite'); tx.objectStore('clips').put(c); tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); } catch {}
+}
+async function keepIncident(why) {
+  if (VAULT.keep) return; VAULT.keep = true;
+  for (const c of await allClips()) if (c.inc && c.inc === VAULT.inc && !c.keep) { c.keep = true; await updClip(c); }
+  log('info', `Recording will be kept and backed up to your private cloud (${why}).`);
+  uploadSoon(); renderClips();
+}
+function uploadSoon(ms = 300) { clearTimeout(VAULT.timer); VAULT.timer = setTimeout(uploadAll, ms); }
+async function uploadAll() {
+  if (VAULT.busy) return; const sv = server();
+  const todo = (await allClips()).filter(c => c.keep && !c.cloud).sort((a, b) => a.t - b.t);
+  if (!todo.length) return;
+  if (!sv) { if (!VAULT.warned) { VAULT.warned = true; log('info', 'Recording kept on this phone. Set up the alert server in Settings to back it up to the cloud.'); } return; }
+  VAULT.busy = true; let ok = 0;
+  try {
+    for (const c of todo) {
+      const r = await fetch(`${sv.base}/api/recordings/${c.inc || 'saved'}/${c.t}`, { method: 'PUT', body: c.blob, headers: { 'content-type': c.blob.type || 'video/mp4', 'x-app-key': sv.key, 'x-device': S.deviceKey, 'x-label': encodeURIComponent(c.label || '') } });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `error ${r.status}`);
+      c.cloud = true; await updClip(c); ok++;
+    }
+  } catch (e) {
+    log('info', `Cloud backup paused (${e.message}). It will retry.`); uploadSoon(30000);
+  } finally { VAULT.busy = false; }
+  if (ok) { log('info', `Backed up ${ok} recording${ok > 1 ? 's' : ''} to your private cloud.`); renderClips(); }
+}
+addEventListener('online', () => uploadSoon(1000));
+// end of a trip: if no alert screen ever showed, the incident clips are deleted
+async function endTrip() {
+  if (ST.level) return; // still mid-incident: keep everything
+  let n = 0;
+  for (const c of await allClips()) if (c.inc && !c.keep) { await delClip(c.id); n++; }
+  if (n) log('info', `Safe trip: deleted ${n} recording${n > 1 ? 's' : ''} that never reached an alert.`);
+  VAULT.inc = null; VAULT.keep = false;
 }
 
 /* ---------- threat engine ---------- */
@@ -165,7 +224,7 @@ const LV = [
   { name: 'All clear', desc: 'Listening quietly. Nothing unusual.', c: 'var(--l0)' },
   { name: 'Tension', desc: 'Recording and backing it up.', c: 'var(--l1)' },
   { name: 'Alert', desc: 'Your trusted contacts have been texted.', c: 'var(--l2)' },
-  { name: 'Emergency', desc: 'Emergency dispatch requested (simulated).', c: 'var(--l3)' }
+  { name: 'Emergency', desc: 'Emergency help requested.', c: 'var(--l3)' }
 ];
 const ST = { lines: [], listening: false, level: 0, shown: 0, score: 0, lastThreat: 0, hits: [], incident: null, alerted: false, dispatched: false, countdown: null };
 const thresholds = [0, 1, 4, 7];
@@ -193,6 +252,8 @@ function classify() {
   if (/phone|hands up|pockets|give me|dont move/.test(t)) return 'Possible robbery';
   if (/police|911|nine one one|cops|help/.test(t)) return 'Cry for help, possible assault';
   if (/shout/.test(t)) return 'Loud argument';
+  if (/panic button/.test(t)) return 'Pressed the panic button';
+  if (/code phrase/.test(t)) return 'Used a secret help phrase';
   return 'Unknown threat';
 }
 
@@ -220,6 +281,7 @@ function raise(n, { silent, why }) {
 
 async function startIncident(why) {
   ST.incident = 'Incident ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (!VAULT.inc) { VAULT.inc = 'i' + Date.now(); VAULT.keep = false; }
   ST.hits = ST.hits.length ? ST.hits : [why];
   log('threat', `Level 1: tension (${why}). Recording started.`);
   if (videoRec && videoRec.on) { videoRec.lock(ST.incident + ' · camera video'); }
@@ -241,6 +303,7 @@ function startCountdown() {
   let left = S.cancelSec; $('cdN').textContent = left; $('cd').classList.add('on');
   $('cdPin').hidden = true; $('cdCancel').hidden = false; $('cdPinIn').value = '';
   try { localStorage.daPending = JSON.stringify({ level: ST.level, at: Date.now(), why: classify() }); } catch {}
+  keepIncident('an alert screen came up');
   vibrate([200, 100, 200]);
   ST.countdown = setInterval(() => {
     left--; $('cdN').textContent = left;
@@ -281,17 +344,112 @@ function where() {
     navigator.geolocation.getCurrentPosition(p => res(p.coords), () => res(null), { enableHighAccuracy: true, timeout: 6000, maximumAge: 30000 });
   });
 }
+/* ---------- alert server: real texts, live location, Noonlight ---------- */
+const SRV = { inc: null, creating: null, timer: null, lastSent: 0, lastC: null };
+function server() {
+  if (!S.server) return null;
+  try {
+    const u = new URL(S.server.trim());
+    const key = new URLSearchParams(u.hash.slice(1)).get('key') || u.searchParams.get('key');
+    const okHost = u.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(u.hostname);
+    return key && okHost ? { base: u.origin, key } : null;
+  } catch { return null; }
+}
+async function api(path, { body, token, method = 'POST', timeout = 15000 } = {}) {
+  const sv = server(); if (!sv) throw new Error('No alert server set up.');
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), timeout);
+  try {
+    const r = await fetch(sv.base + path, {
+      method, signal: ctl.signal,
+      headers: { 'content-type': 'application/json', 'x-app-key': sv.key, ...(token ? { authorization: 'Bearer ' + token } : {}) },
+      body: body ? JSON.stringify(body) : undefined
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok && !('mode' in d)) throw new Error(d.error || `Server error ${r.status}`);
+    return d;
+  } catch (e) { throw new Error(e.name === 'AbortError' ? 'The alert server did not answer in time.' : e.message); }
+  finally { clearTimeout(t); }
+}
+function watchLoc() {
+  try { if (navigator.geolocation && LOC.watch == null) LOC.watch = navigator.geolocation.watchPosition(p => { LOC.c = p.coords; LOC.t = Date.now(); }, () => {}, { enableHighAccuracy: true, maximumAge: 10000 }); } catch {}
+}
+// send the phone's position to the live page every 10 seconds while the alert is on
+function streamLoc() {
+  watchLoc(); clearInterval(SRV.timer);
+  SRV.timer = setInterval(async () => {
+    const inc = SRV.inc, c = LOC.c; if (!inc || !c) return;
+    const moved = !SRV.lastC || Math.abs(c.latitude - SRV.lastC.latitude) + Math.abs(c.longitude - SRV.lastC.longitude) > 0.00005;
+    if (!moved && Date.now() - SRV.lastSent < 30000) return;
+    SRV.lastSent = Date.now(); SRV.lastC = c;
+    try { const r = await api(`/api/incidents/${inc.id}/location`, { token: inc.token, body: { lat: c.latitude, lng: c.longitude, acc: c.accuracy } }); if (r.status && r.status !== 'active') stopStream(); } catch {}
+  }, 10000);
+}
+function stopStream() { clearInterval(SRV.timer); SRV.timer = null; SRV.lastC = null; }
+function smsLink(phones, body) {
+  const to = phones.map(p => p.replace(/[^\d+]/g, ''));
+  return to.length > 1 ? `sms:/open?addresses=${to.join(',')}&body=${encodeURIComponent(body)}` : `sms:${to[0] || ''}&body=${encodeURIComponent(body)}`;
+}
+// when the server can't be reached, put a one-tap backup on screen
+const BACKUP = [];
+function backup(html) { const b = $('backup'); if (!b) return; BACKUP.push(html); b.innerHTML = BACKUP.map(h => `<div>${h}</div>`).join(''); b.hidden = false; }
+function hideBackup() { BACKUP.length = 0; const b = $('backup'); if (b) b.hidden = true; }
+function renderServer(msg) {
+  const sv = server(), pill = document.querySelector('header .sim');
+  if (pill) { pill.textContent = sv ? 'Real texts on' : 'Test mode'; pill.title = sv ? 'Trusted contacts get real texts. Emergency dispatch is practice-only unless the server owner turns it on.' : 'No real texts or 911 calls are made'; pill.classList.toggle('real', !!sv); }
+  const st = $('srvStatus'); if (st) st.textContent = msg || (sv ? 'Saved. Tap Check connection.' : S.server ? 'That link is missing its key. Paste the whole link.' : 'Not set up. Alerts are simulated.');
+}
+
 async function sendAlert() {
   if (ST.alerted) return; ST.alerted = true;
-  const c = await where();
-  const loc = c ? `https://maps.apple.com/?ll=${c.latitude.toFixed(5)},${c.longitude.toFixed(5)}` : '(location unavailable)';
-  const msg = `Dark Alley alert: I may be in danger. ${classify()}. My location: ${loc}. Please call me now.`;
+  keepIncident('contacts were alerted');
   if (!S.contacts.length) log('alert', 'Level 2 reached, but you have no trusted contacts yet. Add one in Contacts.');
+  if (server()) { SRV.creating = createIncident(); await SRV.creating; return; }
+  const c = await where(), type = classify();
+  const loc = c ? `https://maps.apple.com/?ll=${c.latitude.toFixed(5)},${c.longitude.toFixed(5)}` : '(location unavailable)';
+  const msg = `Dark Alley alert: I may be in danger. ${type}. My location: ${loc}. Please call me now.`;
   S.contacts.forEach(k => log('alert', `SIMULATED text to ${k.name} (${k.phone}): “${msg}”`));
-  log('alert', 'No real text was sent. This is test mode.');
+  log('alert', 'No real text was sent. Set up the alert server in Settings to send real texts.');
+}
+// starts the alert on the server: texts contacts and opens the live location page
+async function createIncident() {
+  const c = await where(), type = classify();
+  try {
+    const d = await api('/api/incidents', { body: { name: S.me || 'Your contact', phone: S.myPhone, type, contacts: S.contacts.map(k => ({ name: k.name, phone: k.phone })), ...(c ? { lat: c.latitude, lng: c.longitude, acc: c.accuracy } : {}) } });
+    if (!ST.alerted) { api(`/api/incidents/${d.id}/cancel`, { token: d.token }).catch(() => {}); return null; } // cancelled while sending
+    SRV.inc = { id: d.id, token: d.token, url: d.url };
+    (d.results || []).forEach(r => log('alert', r.ok ? (r.simulated ? `Server is in log-only mode, so ${r.name} was not really texted.` : `Texted ${r.name} your live location.`) : `Could not text ${r.name}: ${r.error}`));
+    log('alert', `Live location page: ${d.url}`);
+    streamLoc();
+    const failed = (d.results || []).filter(r => !r.ok || r.simulated).length;
+    if (failed) backup(`${(d.results || []).some(r => r.simulated) ? 'The server can’t send texts yet.' : 'Some texts failed.'} <a href="${esc(smsLink(S.contacts.map(k => k.phone), `I may be in danger (${type}). Live location: ${d.url}`))}">Text my contacts myself</a>`);
+    return SRV.inc;
+  } catch (e) {
+    log('alert', `The alert server did not send the alert (${e.message}). Tap the red bar to text your contacts yourself.`);
+    const loc = c ? ` My location: https://maps.apple.com/?ll=${c.latitude.toFixed(5)},${c.longitude.toFixed(5)}` : '';
+    backup(`Alert server unreachable. <a href="${esc(smsLink(S.contacts.map(k => k.phone), `I may be in danger (${type}).${loc} Please call me now.`))}">Text my contacts now</a>`);
+    return null;
+  }
 }
 async function dispatch() {
   if (ST.dispatched) return; ST.dispatched = true;
+  keepIncident('emergency help was requested');
+  if (server()) {
+    if (!SRV.creating) { ST.alerted = true; SRV.creating = createIncident(); }
+    const inc = await SRV.creating;
+    if (inc) {
+      try {
+        const r = await api(`/api/incidents/${inc.id}/dispatch`, { token: inc.token, body: { kind: 'police' } });
+        if (r.ok && r.mode === 'live') log('dispatch', 'Emergency help requested. A Noonlight dispatcher will call you and send police to your live location.');
+        else if (r.ok) log('dispatch', 'Practice dispatch sent to Noonlight’s test server. NO real police were sent. Call 911 if you need help.');
+        else { log('dispatch', `Emergency dispatch did not go through: ${r.error} Call 911 yourself.`); backup('Emergency dispatch is not on. <a href="tel:911">Call 911</a>'); }
+      } catch (e) { log('dispatch', `Emergency dispatch failed (${e.message}). Call 911 yourself.`); backup('Emergency dispatch failed. <a href="tel:911">Call 911</a>'); }
+      releaseRecordings('an emergency was dispatched');
+      return;
+    }
+    log('dispatch', 'Could not reach the alert server to ask for emergency help. Call 911 yourself.');
+    backup('Could not ask for help. <a href="tel:911">Call 911</a>');
+    return;
+  }
   const c = await where();
   log('dispatch', `SIMULATED emergency dispatch: type “${classify()}”, location ${c ? c.latitude.toFixed(5) + ', ' + c.longitude.toFixed(5) : 'unavailable'}, live recording attached. No real 911 or monitoring center was contacted.`);
   releaseRecordings('an emergency was dispatched');
@@ -307,8 +465,14 @@ function resetAll(how) {
   const wasAlerted = ST.alerted;
   stopCountdown();
   if (ST.level || ST.score) log('cancel', `Cancelled by ${how}. Back to all clear.`);
-  if (wasAlerted) S.contacts.forEach(k => log('cancel', `SIMULATED text to ${k.name}: “False alarm, I’m safe now.”`));
+  const inc = SRV.inc; SRV.inc = null; SRV.creating = null; stopStream(); hideBackup();
+  if (inc) api(`/api/incidents/${inc.id}/cancel`, { token: inc.token })
+    .then(r => { log('cancel', `Texted your contacts that you’re safe.${r.noonlight ? ' The Noonlight request was cancelled.' : ''}`); })
+    .catch(e => { log('cancel', `Could not tell the server you’re safe (${e.message}). Text your contacts yourself.`); backup(`Tell your contacts you’re safe: <a href="${esc(smsLink(S.contacts.map(k => k.phone), 'False alarm, I’m safe now.'))}">Send text</a>`); });
+  else if (wasAlerted && !server()) S.contacts.forEach(k => log('cancel', `SIMULATED text to ${k.name}: “False alarm, I’m safe now.”`));
   for (const k in recent) delete recent[k];
+  if (VAULT.keep) [audioRec, videoRec].forEach(r => r && r.flushNow(VAULT.inc));
+  VAULT.inc = null; VAULT.keep = false;
   ST.level = ST.shown = 0; ST.score = 0; ST.hits = []; ST.alerted = ST.dispatched = ST.released = false; ST.incident = null;
   if (audioRec) { audioRec.unlock(); if (!videoRec || !videoRec.on) { audioRec.stop(); audioRec = null; stopComposer(); } }
   if (videoRec) videoRec.unlock();
@@ -461,7 +625,7 @@ async function startMonitor() {
   if (S.announce && mode === 'ride') speak(S.announceText);
   try { wake = await navigator.wakeLock.request('screen'); } catch {}
   if (NATIVE) startNativeSpeech(); else if (SR) startSpeech();
-  try { if (navigator.geolocation && LOC.watch == null) LOC.watch = navigator.geolocation.watchPosition(p => { LOC.c = p.coords; LOC.t = Date.now(); }, () => {}, { enableHighAccuracy: true, maximumAge: 10000 }); } catch {}
+  watchLoc();
   if (S.shout && !NATIVE) startTone(await getMic());
   log('info', SR ? 'Monitor started. Listening for phrases.' : 'Monitor started, but this browser cannot turn speech into text. Use the test box.');
 }
@@ -816,7 +980,7 @@ try { navigator.mediaDevices.addEventListener('devicechange', listCameras); } ca
 $('saveBufBtn').addEventListener('click', () => { if (!videoRec) return; const n = videoRec.saveNow('Saved clip · camera'); log('info', `Saved the last ${n * 10 + 10} seconds of dash cam.`); });
 
 /* ---------- monitor controls ---------- */
-$('monBtn').addEventListener('click', () => { if (ST.listening) { if (rideStream) stopRide(); stopMonitor(); } else startMonitor(); });
+$('monBtn').addEventListener('click', () => { if (ST.listening) { if (rideStream) stopRide(); stopMonitor(); endTrip(); } else startMonitor(); });
 $('safeBtn').addEventListener('click', () => resetAll('the reset button'));
 $('cdCancel').addEventListener('click', () => {
   if (!S.pin) { resetAll('the cancel button'); return; }
@@ -848,10 +1012,18 @@ $('simChips').addEventListener('click', e => {
 
 /* ---------- contacts ---------- */
 function renderContacts() {
-  $('contactList').innerHTML = S.contacts.length ? S.contacts.map((c, i) => `<div class="item"><div class="t"><b>${esc(c.name)}${c.release ? '<span class="tag">Release if missing</span>' : ''}</b><small>${esc(c.phone)} · <button class="x" style="width:auto;height:auto;font-size:13px;color:#9fd0ff;padding:4px 0" data-rel="${i}">${c.release ? 'Remove release access' : 'Allow release if missing'}</button></small></div><a class="btn sm ghost" style="display:inline-flex;align-items:center;text-decoration:none;border-radius:12px;border:1px solid var(--line);color:var(--ink);padding:0 12px;min-height:40px;font-size:14px" href="sms:${esc(c.phone.replace(/[^\d+]/g, ''))}&body=${encodeURIComponent('Hi! I added you as a trusted contact in my Dark Alley safety app (test).')}">Test text</a><button class="x" data-rmc="${i}" aria-label="Remove ${esc(c.name)}">×</button></div>`).join('')
+  $('contactList').innerHTML = S.contacts.length ? S.contacts.map((c, i) => `<div class="item"><div class="t"><b>${esc(c.name)}${c.release ? '<span class="tag">Release if missing</span>' : ''}</b><small>${esc(c.phone)} · <button class="x" style="width:auto;height:auto;font-size:13px;color:#9fd0ff;padding:4px 0" data-rel="${i}">${c.release ? 'Remove release access' : 'Allow release if missing'}</button></small></div><a class="btn sm ghost" style="display:inline-flex;align-items:center;text-decoration:none;border-radius:12px;border:1px solid var(--line);color:var(--ink);padding:0 12px;min-height:40px;font-size:14px" data-test="${i}" href="sms:${esc(c.phone.replace(/[^\d+]/g, ''))}&body=${encodeURIComponent('Hi! I added you as a trusted contact in my Dark Alley safety app (test).')}">Test text</a><button class="x" data-rmc="${i}" aria-label="Remove ${esc(c.name)}">×</button></div>`).join('')
     : '<p class="note" style="margin:0">No contacts yet. Add the person you would want texted first.</p>';
 }
-$('contactList').addEventListener('click', e => {
+$('contactList').addEventListener('click', async e => {
+  const a = e.target.closest('a[data-test]');
+  if (a && server()) {
+    e.preventDefault();
+    const k = S.contacts[+a.dataset.test];
+    try { await api('/api/test-text', { body: { phone: k.phone, contactName: k.name, name: S.me } }); log('info', `Sent ${k.name} a real welcome text from the alert server.`); a.textContent = 'Sent ✓'; }
+    catch (err) { log('info', `Could not text ${k.name}: ${err.message}`); a.textContent = 'Failed'; }
+    return;
+  }
   const i = e.target.dataset.rmc; if (i != null) { S.contacts.splice(+i, 1); save(); renderContacts(); }
   const r = e.target.dataset.rel; if (r != null) { S.contacts[+r].release = !S.contacts[+r].release; save(); renderContacts(); }
 });
@@ -882,6 +1054,22 @@ binds.forEach(([id, key, prop]) => {
   $(id)[prop] = S[key];
   $(id).addEventListener('change', e => { const v = e.target[prop]; S[key] = prop === 'value' && /Sec$/.test(key) ? +v : v; save(); renderBuf(); });
 });
+[['sMe', 'me'], ['sMyPhone', 'myPhone'], ['sServer', 'server']].forEach(([id, key]) => {
+  $(id).value = S[key] || '';
+  $(id).addEventListener('change', e => { S[key] = e.target.value.trim(); save(); renderServer(); });
+});
+$('srvCheck').addEventListener('click', async () => {
+  S.server = $('sServer').value.trim(); save();
+  if (!server()) { renderServer(); return; }
+  renderServer('Checking…');
+  try {
+    const h = await api('/api/health', { method: 'GET' });
+    const sms = !h.smsReady ? 'Texting is not set up on the server yet.' : h.sms === 'log' ? 'Connected, but the server is in log-only mode: no real texts yet.' : 'Connected. Real texts are on.';
+    const nl = h.noonlight === 'live' ? ' Emergency dispatch is LIVE (real police).' : h.noonlight === 'sandbox' ? ' Emergency dispatch is practice-only (no real police).' : ' Emergency dispatch is off.';
+    renderServer(sms + nl + (S.me && S.myPhone ? '' : ' Add your name and number above.'));
+  } catch (e) { renderServer('Could not connect: ' + e.message); }
+});
+$('backup').addEventListener('click', e => { if (e.target.tagName !== 'A') hideBackup(); });
 $('clearLog').addEventListener('click', () => { LOG = []; try { localStorage.removeItem('da.log'); } catch {} renderLog(); });
 
 /* ---------- check-in mode ---------- */
@@ -952,6 +1140,6 @@ $('envWarn').innerHTML = warn.map(w => `<div class="warn">${esc(w)}</div>`).join
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 
 checkCrumb();
-renderDial(); renderContacts(); renderPhrases(); renderLog(); renderClips(); listCameras();
+renderDial(); renderContacts(); renderServer(); renderPhrases(); renderLog(); renderClips(); listCameras(); uploadSoon(3000);
 if (S.vision) setTimeout(() => loadVision().catch(() => crumb('')), 500);   // get the video AI ready before the camera opens
 }

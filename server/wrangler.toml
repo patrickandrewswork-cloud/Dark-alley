@@ -1,0 +1,32 @@
+# Dark Alley alert server (Cloudflare Worker).
+# Secrets are set with `npx wrangler secret put NAME`, never written in this file.
+name = "dark-alley-alerts"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+
+[[durable_objects.bindings]]
+name = "INCIDENTS"
+class_name = "Incident"
+
+[[durable_objects.bindings]]
+name = "LIMITS"
+class_name = "Limiter"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Incident", "Limiter"]
+
+# Private cloud copies of incident recordings (Cloudflare R2). setup.sh creates the bucket.
+[[r2_buckets]]
+binding = "RECORDINGS"
+bucket_name = "dark-alley-recordings"
+
+[vars]
+# Who sends the texts: "twilio", "textbelt", or "log" (log = nothing is sent, just recorded).
+SMS_PROVIDER = "log"
+# Noonlight: "off", "sandbox" (practice, no real police) or "live".
+# "live" also needs LIVE_DISPATCH = "yes". Leave both alone until Noonlight go-live is signed.
+NOONLIGHT_MODE = "sandbox"
+LIVE_DISPATCH = "no"
+# Most alerts one app key can start per hour (stops a leaked key from texting strangers in bulk).
+MAX_ALERTS_PER_HOUR = "6"

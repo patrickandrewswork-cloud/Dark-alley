@@ -21,6 +21,9 @@ html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif;overflow-x:clip;-webkit-tap-highlight-color:transparent}
 header{display:flex;align-items:center;gap:10px;padding:calc(env(safe-area-inset-top) + 12px) 16px 10px}
 header h1{font-size:20px;margin:0;letter-spacing:-.01em}
+header .sim.real{background:var(--l0,#3ecf8e)}
+#backup{position:fixed;left:12px;right:12px;bottom:calc(76px + env(safe-area-inset-bottom));z-index:60;background:#ff3b4e;color:#fff;border-radius:14px;padding:14px 16px;font-weight:600;box-shadow:0 8px 30px #0008}
+#backup a{color:#fff;text-decoration:underline;margin-left:6px}
 header .sim{margin-left:auto;font-size:12px;color:#111;background:var(--l1);padding:3px 8px;border-radius:99px;font-weight:600}
 main{padding:0 16px calc(env(safe-area-inset-bottom) + 92px);max-width:640px;margin:0 auto}
 nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:#0a0c10ee;backdrop-filter:blur(10px);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom);z-index:5}
@@ -184,7 +187,7 @@ button.btn.on{background:var(--ink);color:#0d1014}
 <!-- CONTACTS -->
 <section id="v-contacts">
   <h2>Trusted contacts</h2>
-  <p class="note">These people get a text with your live location at level 2. In this test version, texts are simulated and shown in the log.</p>
+  <p class="note">These people get a text with your live location at level 2. Until the alert server is set up in Settings, texts are simulated and shown in the log.</p>
   <p class="note">Your recordings belong to you. Nobody else can open them, unless you turn on <b>Can release if I go missing</b> for someone. That person gets access only if you miss two check-ins in a row or an emergency is dispatched, so they can hand the footage to police.</p>
   <div class="card" id="contactList"></div>
   <div class="card">
@@ -226,6 +229,16 @@ button.btn.on{background:var(--ink);color:#0d1014}
 <!-- SETTINGS / LOG -->
 <section id="v-log">
   <h2>Settings and log</h2>
+  <h3>Real alerts</h3>
+  <div class="card">
+    <p class="note" style="margin-top:0">Paste the alert server link you were given. With it, your trusted contacts get a real text with a live map of where you are. Emergency dispatch stays practice-only until it is switched on at the server.</p>
+    <label for="sMe">Your name (shown in the text)</label><input id="sMe" autocomplete="name" placeholder="Patrick">
+    <label for="sMyPhone">Your mobile number</label><input id="sMyPhone" type="tel" autocomplete="tel" placeholder="404 555 0123">
+    <label for="sServer">Alert server link</label><input id="sServer" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…workers.dev/#key=…">
+    <div class="row" style="margin-top:12px"><button class="btn" id="srvCheck">Check connection</button></div>
+    <p class="note" id="srvStatus" style="margin-bottom:0"></p>
+  </div>
+  <h3>App</h3>
   <div class="card">
     <div class="toggle"><div><span>Announce recording in Ride Mode</span><small>Says out loud that the ride is being recorded when Ride Mode starts. Dark Alley Mode and Listen only stay silent.</small></div><input type="checkbox" id="sAnnounce"></div>
     <div class="toggle"><div><span>Read tone of voice</span><small>Tells calm from agitated voices on the phone itself. A calm "put the phone down" counts half; an angry one counts extra. A few seconds of raised, agitated voices raises the level on its own.</small></div><input type="checkbox" id="sShout"></div>
@@ -246,6 +259,8 @@ button.btn.on{background:var(--ink);color:#0d1014}
   <button class="btn ghost" id="clearLog">Clear log</button>
 </section>
 </main>
+
+<div id="backup" role="alert" hidden></div>
 
 <div id="ci" role="alertdialog" aria-live="assertive">
   <div class="n" id="ciN">60</div>
