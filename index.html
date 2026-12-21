@@ -267,6 +267,13 @@ button.btn.on{background:var(--ink);color:#0d1014}
   <button data-v="log"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1.3l2-1.6-2-3.4-2.4 1a7 7 0 0 0-2.2-1.3L14 3h-4l-.4 2.4a7 7 0 0 0-2.2 1.3l-2.4-1-2 3.4 2 1.6a7 7 0 0 0 0 2.6l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 2.2 1.3L10 21h4l.4-2.4a7 7 0 0 0 2.2-1.3l2.4 1 2-3.4-2-1.6c.1-.4.1-.9.1-1.3z"/></svg>Settings</button>
 </nav>
 
+<div id="errBar" hidden style="position:fixed;left:8px;right:8px;top:calc(env(safe-area-inset-top) + 8px);z-index:99;background:#5a0d16;color:#fff;border-radius:12px;padding:10px 12px;font:13px/1.4 -apple-system,sans-serif;white-space:pre-wrap"></div>
+<script>
+/* Shows any script error on screen so problems on a phone can be seen and reported. */
+(function(){var shown=[];function show(m){if(shown.length>4)return;shown.push(m);var b=document.getElementById('errBar');if(b){b.hidden=false;b.textContent='Something broke (tell Claude): '+shown.join(' | ');}}
+window.addEventListener('error',function(e){show((e.message||'error')+(e.lineno?' @'+e.lineno+':'+e.colno:''));});
+window.addEventListener('unhandledrejection',function(e){var r=e.reason;show('promise: '+(r&&r.message||r));});})();
+</script>
 <script src="app.js"></script>
 </body>
 </html>
