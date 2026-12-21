@@ -321,7 +321,7 @@ function hear(text, final, from = 0) {
 /* In the iPhone app (Capacitor), a native listener does speech-to-text. It keeps working with the
    screen locked and lets your music keep playing. In a browser, Safari's own speech API is used. */
 const CAP = window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform() ? window.Capacitor : null;
-const NATIVE = CAP ? CAP.registerPlugin('DAListener') : null;
+const NATIVE = CAP && CAP.registerPlugin ? CAP.registerPlugin('DAListener') : null;
 const SR = NATIVE || window.SpeechRecognition || window.webkitSpeechRecognition;
 let nativeSubs = [];
 async function startNativeSpeech() {
@@ -422,7 +422,7 @@ function toneFactor() { const t = toneNow(); return t === 'agitated' ? 1.5 : t =
 
 async function startMonitor() {
   ST.listening = true; renderDial();
-  if (S.announce) speak(S.announceText);
+  if (S.announce && mode === 'ride') speak(S.announceText);
   try { wake = await navigator.wakeLock.request('screen'); } catch {}
   if (NATIVE) startNativeSpeech(); else if (SR) startSpeech();
   try { if (navigator.geolocation && LOC.watch == null) LOC.watch = navigator.geolocation.watchPosition(p => { LOC.c = p.coords; LOC.t = Date.now(); }, () => {}, { enableHighAccuracy: true, maximumAge: 10000 }); } catch {}
@@ -689,7 +689,7 @@ async function startRide() {
   $('camPill').textContent = 'Camera on'; $('camPill').className = 'pill live';
   log('info', `${mode ? MODES[mode].title : 'Camera'} started. Rolling video buffer on.`);
   startVision(v);
-  if (!ST.listening) await startMonitor(); else if (S.announce) speak(S.announceText);
+  if (!ST.listening) await startMonitor(); else if (S.announce && mode === 'ride') speak(S.announceText);
   renderBuf();
   listCameras();   // camera names show up once permission is given
 }

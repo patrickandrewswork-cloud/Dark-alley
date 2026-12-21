@@ -226,7 +226,7 @@ button.btn.on{background:var(--ink);color:#0d1014}
 <section id="v-log">
   <h2>Settings and log</h2>
   <div class="card">
-    <div class="toggle"><div><span>Announce recording</span><small>Says out loud that the ride is being recorded when the monitor starts.</small></div><input type="checkbox" id="sAnnounce"></div>
+    <div class="toggle"><div><span>Announce recording in Ride Mode</span><small>Says out loud that the ride is being recorded when Ride Mode starts. Dark Alley Mode and Listen only stay silent.</small></div><input type="checkbox" id="sAnnounce"></div>
     <div class="toggle"><div><span>Read tone of voice</span><small>Tells calm from agitated voices on the phone itself. A calm "put the phone down" counts half; an angry one counts extra. A few seconds of raised, agitated voices raises the level on its own.</small></div><input type="checkbox" id="sShout"></div>
     <div class="toggle"><div><span>Watch the video for danger</span><small>Video AI on the phone looks for knives, bats, and someone rushing at the camera. It can't spot guns yet.</small></div><input type="checkbox" id="sVision"></div>
     <div class="toggle"><div><span>Discreet mode</span><small>Code phrases act silently. The screen keeps showing all clear.</small></div><input type="checkbox" id="sDiscreet"></div>
@@ -274,6 +274,7 @@ button.btn.on{background:var(--ink);color:#0d1014}
 window.addEventListener('error',function(e){show((e.message||'error')+(e.lineno?' @'+e.lineno+':'+e.colno:''));});
 window.addEventListener('unhandledrejection',function(e){var r=e.reason;show('promise: '+(r&&r.message||r));});})();
 </script>
+<script src="capacitor.js" onerror="this.remove()"></script>
 <script src="app.js"></script>
 </body>
 </html>

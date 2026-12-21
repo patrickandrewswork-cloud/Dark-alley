@@ -4,7 +4,7 @@
   "private": true,
   "description": "Dark Alley personal safety app (test mode). Web app plus a Capacitor iPhone app.",
   "scripts": {
-    "www": "rm -rf www && mkdir www && cp index.html app.js manifest.webmanifest icon-192.png icon-512.png www/",
+    "www": "rm -rf www && mkdir www && cp index.html app.js manifest.webmanifest icon-192.png icon-512.png www/ && cp node_modules/@capacitor/core/dist/capacitor.js www/",
     "ios:setup": "bash scripts/setup-ios.sh",
     "ios:glasses": "bash scripts/add-glasses.sh"
   },

@@ -30,8 +30,16 @@ import AVFoundation/' "$APP/AppDelegate.swift"
   cat native/DarkAlleyNative.swift >> "$APP/AppDelegate.swift"
 fi
 # Point the main screen at our view controller, which registers the plugin.
-sed -i '' 's/customClass="CAPBridgeViewController" customModule="Capacitor"/customClass="DAViewController" customModule="App" customModuleProvider="target"/' "$APP/Base.lproj/Main.storyboard"
-grep -q 'customClass="DAViewController"' "$APP/Base.lproj/Main.storyboard" || { echo "Could not patch Main.storyboard"; exit 1; }
+# Older templates use Main.storyboard; Capacitor 9 creates the bridge in SwiftUI (CapacitorView.swift).
+SB="$APP/Base.lproj/Main.storyboard"
+CV=$(find "$APP" -name CapacitorView.swift | head -1)
+if [ -f "$SB" ]; then
+  sed -i '' 's/customClass="CAPBridgeViewController" customModule="Capacitor"/customClass="DAViewController" customModule="App" customModuleProvider="target"/' "$SB"
+fi
+if [ -n "$CV" ]; then
+  sed -i '' 's/CAPBridgeViewController()/DAViewController()/g' "$CV"
+fi
+grep -q 'DAViewController' "$SB" 2>/dev/null || grep -q 'DAViewController()' "$CV" 2>/dev/null || { echo "Could not hook DAViewController (no storyboard or CapacitorView.swift match)"; exit 1; }
 
 # App icon from icon-512.png (1024 px required)
 ICON_DIR=$APP/Assets.xcassets/AppIcon.appiconset
