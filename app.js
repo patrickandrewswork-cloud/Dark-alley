@@ -329,7 +329,10 @@ function hit(n, p, from) { let i = n.indexOf(p); while (i >= 0) { if (i + p.leng
 function hear(text, final, from = 0) {
   const n = norm(text); if (n.trim() === '') return;
   if (Date.now() < quietUntil) return;   // that was the app's own announcement
-  const has = p => hit(n, p, from);
+  // Talk mode's own voice can reach the mic. Phrases it just said ("call 911") don't count.
+  const TM = window.DA && window.DA.companion, echo = TM ? TM.echo() : '';
+  const has = p => hit(n, p, from) && !(echo && echo.includes(p));
+  if (final && TM) setTimeout(() => TM.heard(text, n), 0);
   $('heard').innerHTML = `Heard: <em>${esc(text.length > 120 ? '…' + text.slice(-120) : text)}</em>`;
   if (final) { ST.lines.push(text.trim()); if (ST.lines.length > 3) ST.lines.shift(); }
   if (CI.ask && (has(' im ok ') || has(' i am ok ') || has(' im okay ') || has(norm(S.safeWord)))) { ciAnswer(true); return; }
@@ -414,6 +417,7 @@ function pitchOf(buf, sr) {
   return best / e > 0.45 && lag ? fs / lag : 0;
 }
 function toneStep(rms, f0) {
+  if (window.DA && window.DA.companion && window.DA.companion.speaking()) return; // don't read talk mode's own voice
   // learn the room's normal level and the usual voice pitch, slowly
   const B = TONE.base; B.rms.push(rms); if (B.rms.length > 600) B.rms.shift();
   if (f0) { B.f0.push(f0); if (B.f0.length > 300) B.f0.shift(); }
@@ -950,6 +954,22 @@ if (!navigator.mediaDevices || !window.isSecureContext) warn.push('Camera and mi
 $('envWarn').innerHTML = warn.map(w => `<div class="warn">${esc(w)}</div>`).join('');
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+
+/* ---------- bridge for talk mode (companion.js) ---------- */
+window.DA = Object.assign(window.DA || {}, {
+  native: !!NATIVE,
+  // only what the screen shows: talk mode never reveals a silent code phrase or duress PIN
+  state: () => ({ listening: ST.listening, level: ST.shown, alerted: ST.alerted && ST.shown >= 2, dispatched: ST.dispatched && ST.shown >= 3,
+    countdown: ST.countdown ? (ST.level >= 3 ? 3 : 2) : 0, type: classify(), mode }),
+  // a warning from talk mode counts as one signal; on its own it can reach level 2 but never dispatch
+  flag: (w, reason) => {
+    if (!once('tm:' + reason)) return;
+    const room = Math.round((thresholds[3] - 0.1 - ST.score) * 10) / 10, ww = Math.min(+w || 1, room);
+    if (ww > 0) addThreat(ww, reason);
+  },
+  startMonitor: () => ST.listening ? null : startMonitor(),
+  getMic, log
+});
 
 checkCrumb();
 renderDial(); renderContacts(); renderPhrases(); renderLog(); renderClips(); listCameras();
