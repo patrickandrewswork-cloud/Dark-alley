@@ -328,6 +328,7 @@ function once(key) { const now = Date.now(); if (recent[key] && now - recent[key
 function hit(n, p, from) { let i = n.indexOf(p); while (i >= 0) { if (i + p.length > from) return true; i = n.indexOf(p, i + 1); } return false; }
 function hear(text, final, from = 0) {
   const n = norm(text); if (n.trim() === '') return;
+  if (Date.now() < quietUntil) return;   // that was the app's own announcement
   const has = p => hit(n, p, from);
   $('heard').innerHTML = `Heard: <em>${esc(text.length > 120 ? '…' + text.slice(-120) : text)}</em>`;
   if (final) { ST.lines.push(text.trim()); if (ST.lines.length > 3) ST.lines.shift(); }
@@ -474,7 +475,13 @@ function stopMonitor() {
   log('info', 'Monitor stopped.');
   renderDial();
 }
-function speak(t) { try { const u = new SpeechSynthesisUtterance(t); u.rate = 1; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch {} }
+// While the app talks (the Ride Mode announcement), the listener ignores what it hears so the app
+// doesn't react to its own voice.
+let quietUntil = 0;
+function speak(t) {
+  quietUntil = Date.now() + 1500 + String(t).split(/\s+/).length * 450;
+  try { const u = new SpeechSynthesisUtterance(t); u.rate = 1; u.onend = () => { quietUntil = Date.now() + 1200; }; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch {}
+}
 function vibrate(p) { try { navigator.vibrate && navigator.vibrate(p); } catch {} }
 
 /* ---------- incident video: one file with picture, sound, summary, place and time ----------
