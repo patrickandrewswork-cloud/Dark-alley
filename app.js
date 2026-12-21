@@ -25,7 +25,8 @@ const DEFAULTS = {
   discreet: true,
   cancelSec: 10,
   bufSec: 120,
-  vision: true
+  vision: true,
+  camSrc: 'phone'
 };
 let S;
 try { S = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('da.v1') || '{}')); } catch { S = { ...DEFAULTS }; }
@@ -536,10 +537,119 @@ function seeFrame(preds, area) {
   visPill(`Video AI: ${VIS.text}${weapons.length ? ' ⚠' : ''}`);
 }
 
+/* ---------- camera slot: one slot, any camera ----------
+   Ride Mode, the video AI and the incident video all read from one <video> element, so any
+   camera that can be turned into a picture stream can fill the slot:
+     phone      the phone's own front or back camera (follows the mode)
+     dev:<id>   any other camera the phone or browser can see (USB, clip-on, Continuity Camera)
+     glasses    smart glasses, through the native DAGlasses plugin (Meta glasses first).
+                The plugin sends JPEG frames; frameStream() paints them onto a canvas and turns
+                that into a normal video stream.
+     demo       test only: the phone camera sent through the same frame path the glasses use,
+                so the glasses pipeline can be tried without glasses.
+   Sound always comes from the phone microphone. If an outside camera drops (glasses taken off,
+   battery dead, out of range) the slot switches to the phone camera without stopping the
+   recording, because the recorder draws from the <video> element, not from the camera. */
+const GLASSES = CAP && CAP.registerPlugin ? CAP.registerPlugin('DAGlasses') : null;
+const CAMS = { cur: null, list: [], glassesReady: false, lostTimer: null };
+const PHONE_CAM = /front|back|rear|facetime|ultra|tele|dual|triple|wide|desk view|built-?in|integrated/i;
+const srcName = id => (CAMS.list.find(c => c.id === id) || { name: 'Camera' }).name;
+async function listCameras() {
+  const list = [{ id: 'phone', name: 'Phone camera' }];
+  if (GLASSES) {
+    try { const s = await GLASSES.status(); CAMS.glassesReady = !!s.available; list.push({ id: 'glasses', name: s.available ? `Smart glasses${s.name ? ' · ' + s.name : ''}` : 'Smart glasses (connect in Meta AI app)' }); }
+    catch { list.push({ id: 'glasses', name: 'Smart glasses' }); }
+  }
+  try {
+    (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && d.label && !PHONE_CAM.test(d.label))
+      .forEach(d => list.push({ id: 'dev:' + d.deviceId, name: 'Outside camera · ' + d.label }));
+  } catch {}
+  list.push({ id: 'demo', name: 'Glasses demo (test)' });
+  CAMS.list = list;
+  if (!list.some(c => c.id === S.camSrc)) list.push({ id: S.camSrc, name: 'Last used camera (not found now)' });
+  $('camSrc').innerHTML = list.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
+  $('camSrc').value = S.camSrc;
+}
+// A video stream fed one picture at a time. push() takes anything drawImage takes.
+function frameStream(tag) {
+  const cv = document.createElement('canvas'); cv.width = 1280; cv.height = 720;
+  if (!cv.captureStream) throw new Error('this browser cannot turn pictures into video');
+  const ctx = cv.getContext('2d'), stream = cv.captureStream(15);
+  let last = 0, n = 0;
+  return {
+    stream,
+    push(img, w, h) {
+      if (w && h && (cv.width !== w || cv.height !== h)) { cv.width = w; cv.height = h; }
+      ctx.drawImage(img, 0, 0, cv.width, cv.height);
+      if (tag) { const u = Math.max(14, cv.height / 30); ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(cv.width - u * 9.5, cv.height - u * 1.9, u * 9.5, u * 1.9); ctx.fillStyle = '#fff'; ctx.font = `600 ${u}px -apple-system, sans-serif`; ctx.fillText(tag, cv.width - u * 9, cv.height - u * 0.6); }
+      last = Date.now(); n++;
+    },
+    age: () => n ? Date.now() - last : 0,
+    stop() { stream.getTracks().forEach(t => t.stop()); }
+  };
+}
+async function phoneVideo(withAudio) {
+  return navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: withAudio });
+}
+// Opens a camera. Returns { video: MediaStream with one video track, stop(), lost: () => bool }.
+async function openSource(id) {
+  if (id === 'phone') { const s = await phoneVideo(false); return { video: s, stop: () => s.getTracks().forEach(t => t.stop()), lost: () => s.getVideoTracks().every(t => t.readyState === 'ended') }; }
+  if (id.startsWith('dev:')) {
+    const s = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: id.slice(4) }, width: { ideal: 1280 }, height: { ideal: 720 } } });
+    return { video: s, stop: () => s.getTracks().forEach(t => t.stop()), lost: () => s.getVideoTracks().every(t => t.readyState === 'ended') };
+  }
+  if (id === 'demo') {
+    const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1008 }, height: { ideal: 756 } } });
+    const hv = document.createElement('video'); hv.muted = true; hv.playsInline = true; hv.srcObject = s; try { await hv.play(); } catch {}
+    const fs = frameStream('GLASSES DEMO');
+    const timer = setInterval(() => { if (hv.videoWidth) fs.push(hv, hv.videoWidth, hv.videoHeight); }, 1000 / 12); // ~12 fps, like a glasses stream
+    return { video: fs.stream, stop: () => { clearInterval(timer); fs.stop(); s.getTracks().forEach(t => t.stop()); }, lost: () => fs.age() > 4000 || s.getVideoTracks().every(t => t.readyState === 'ended') };
+  }
+  if (id === 'glasses') {
+    if (!GLASSES) throw new Error('smart glasses need the Dark Alley iPhone app with glasses support turned on');
+    const fs = frameStream();
+    let busy = false;
+    const sub = await GLASSES.addListener('frame', async f => {
+      if (busy) return; busy = true;   // drop frames rather than fall behind
+      try { const b = await (await fetch('data:image/jpeg;base64,' + f.jpeg)).blob(); const bm = await createImageBitmap(b); fs.push(bm, bm.width, bm.height); bm.close && bm.close(); } catch {}
+      busy = false;
+    });
+    const stateSub = await GLASSES.addListener('state', s => log('info', 'Glasses: ' + s.text));
+    await GLASSES.start({ fps: 15 });
+    return { video: fs.stream, stop: () => { try { GLASSES.stop(); } catch {} sub.remove(); stateSub.remove(); fs.stop(); }, lost: () => fs.age() > 4000 };
+  }
+  throw new Error('unknown camera');
+}
+function watchSource() {
+  clearInterval(CAMS.lostTimer);
+  CAMS.lostTimer = setInterval(() => { if (CAMS.cur && CAMS.cur.id !== 'phone' && CAMS.cur.lost()) fallbackToPhone(`${srcName(CAMS.cur.id)} stopped sending video`); }, 1500);
+}
+// Swap the picture under the recorder. The recording, the video AI and the summary keep going.
+async function useSource(id, label) {
+  const old = CAMS.cur;
+  const cam = await openSource(id);
+  CAMS.cur = { id, ...cam };
+  const audio = rideStream ? rideStream.getAudioTracks() : [];
+  rideStream = new MediaStream([...cam.video.getVideoTracks(), ...audio]);
+  const v = $('cam'); v.srcObject = cam.video; try { await v.play(); } catch {}
+  if (old) old.stop();
+  $('camSrcPill').hidden = id === 'phone'; $('camSrcPill').textContent = label || srcName(id).split(' (')[0];
+  watchSource();
+}
+async function fallbackToPhone(why) {
+  if (!rideStream || !CAMS.cur || CAMS.cur.id === 'phone') return;
+  clearInterval(CAMS.lostTimer);
+  log('info', `${why}. Switched to the phone camera so recording keeps going.`);
+  vibrate([80, 60, 80]);
+  try { CAMS.cur.stop(); } catch {}
+  CAMS.cur = null;
+  try { await useSource('phone'); } catch (e) { log('info', 'Phone camera could not start either: ' + e.message); }
+}
+
 /* ---------- Ride Mode ---------- */
 let rideStream = null, facing = 'environment', mode = null;
 const MODES = {
-  alley: { title: 'Dark Alley Mode', facing: 'environment', note: 'Hold your phone with the back camera facing ahead, or keep it in a chest pocket with the lens out. The AI listens and watches. Say your code phrase or safe word any time.' },
+  alley: { title: 'Dark Alley Mode', facing: 'environment', note: 'Hold your phone with the back camera facing ahead, or keep it in a chest pocket with the lens out. Wearing smart glasses? Pick them under Camera and they see what you see. The AI listens and watches. Say your code phrase or safe word any time.' },
   ride: { title: 'Ride Mode', facing: 'user', note: 'Mount your phone on the dash with the screen facing the cabin. The front camera records the car like a dash cam while the AI listens.' }
 };
 async function startMode(m) {
@@ -559,10 +669,19 @@ function showView(v) {
   scrollTo(0, 0);
 }
 async function startRide() {
+  const want = S.camSrc || 'phone';
   try {
-    rideStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: true });
-  } catch (e) { log('info', 'Camera was blocked: ' + e.message); $('camPill').textContent = 'Camera blocked'; return; }
-  const v = $('cam'); v.srcObject = rideStream; try { await v.play(); } catch {}
+    if (want === 'phone') { rideStream = await phoneVideo(true); const s = rideStream; CAMS.cur = { id: 'phone', video: s, stop: () => s.getVideoTracks().forEach(t => t.stop()), lost: () => false }; }
+    else {
+      let mic = null;
+      try { mic = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) { log('info', 'Microphone was blocked: ' + e.message); }
+      rideStream = mic || new MediaStream();
+      try { await useSource(want); log('info', `Camera: ${srcName(want)}.`); }
+      catch (e) { log('info', `${srcName(want)} could not start (${e.message}). Using the phone camera instead.`); await useSource('phone'); }
+    }
+  } catch (e) { log('info', 'Camera was blocked: ' + e.message); $('camPill').textContent = 'Camera blocked'; rideStream = null; return; }
+  const v = $('cam'); if (!v.srcObject) v.srcObject = rideStream;
+  try { await v.play(); } catch {}
   if (audioRec) { audioRec.stop(); audioRec = null; }
   videoRec = new Rolling(composed(v, rideStream), 'video', renderBuf); videoRec.start();
   if (ST.incident) videoRec.lock(ST.incident + ' · camera video');
@@ -572,12 +691,15 @@ async function startRide() {
   startVision(v);
   if (!ST.listening) await startMonitor(); else if (S.announce) speak(S.announceText);
   renderBuf();
+  listCameras();   // camera names show up once permission is given
 }
 function stopRide(switching) {
   if (videoRec) { videoRec.stop(); videoRec = null; }
   stopComposer(); stopVision();
+  clearInterval(CAMS.lostTimer);
+  if (CAMS.cur) { try { CAMS.cur.stop(); } catch {} CAMS.cur = null; }
   if (rideStream) { rideStream.getTracks().forEach(t => t.stop()); rideStream = null; }
-  $('cam').srcObject = null;
+  $('cam').srcObject = null; $('camSrcPill').hidden = true;
   $('rideBtn').textContent = 'Start camera'; $('saveBufBtn').disabled = true;
   if (!switching) { $('mAlley').classList.remove('on'); $('mRide').classList.remove('on'); mode = null; }
   $('camPill').textContent = 'Camera off'; $('camPill').className = 'pill'; $('bufPill').hidden = true;
@@ -590,7 +712,18 @@ function renderBuf() {
   renderDial();
 }
 $('rideBtn').addEventListener('click', () => rideStream ? stopRide() : startMode(mode || 'alley'));
-$('flipBtn').addEventListener('click', async () => { facing = facing === 'user' ? 'environment' : 'user'; if (rideStream) { stopRide(); await startRide(); } });
+$('flipBtn').addEventListener('click', async () => {
+  facing = facing === 'user' ? 'environment' : 'user';
+  if (!rideStream) return;
+  try { await useSource('phone'); } catch (e) { log('info', 'Phone camera could not start: ' + e.message); }
+});
+$('camSrc').addEventListener('change', async e => {
+  S.camSrc = e.target.value; save();
+  if (!rideStream) return;
+  try { await useSource(S.camSrc); log('info', `Switched to ${srcName(S.camSrc)}.`); }
+  catch (err) { log('info', `${srcName(S.camSrc)} could not start (${err.message}).`); }
+});
+try { navigator.mediaDevices.addEventListener('devicechange', listCameras); } catch {}
 $('saveBufBtn').addEventListener('click', () => { if (!videoRec) return; const n = videoRec.saveNow('Saved clip · camera'); log('info', `Saved the last ${n * 10 + 10} seconds of dash cam.`); });
 
 /* ---------- monitor controls ---------- */
@@ -717,5 +850,5 @@ $('envWarn').innerHTML = warn.map(w => `<div class="warn">${esc(w)}</div>`).join
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 
-renderDial(); renderContacts(); renderPhrases(); renderLog(); renderClips();
+renderDial(); renderContacts(); renderPhrases(); renderLog(); renderClips(); listCameras();
 }

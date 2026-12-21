@@ -161,8 +161,11 @@ button.btn.on{background:var(--ink);color:#0d1014}
   <h2 id="camTitle">Camera</h2>
   <p class="note" id="camNote">Pick Dark Alley Mode or Ride Mode. It keeps only the last few minutes, so it never fills your storage, and video AI watches for danger. If the threat level rises, the footage is kept, with the summary, place and time stamped on it.</p>
   <div class="row" style="margin-bottom:12px"><button class="btn ghost" data-mode="alley" id="mAlley">Dark Alley Mode</button><button class="btn ghost" data-mode="ride" id="mRide">Ride Mode</button></div>
+  <label for="camSrc">Camera</label>
+  <select id="camSrc" style="margin-bottom:12px"><option value="phone">Phone camera</option></select>
   <div class="camwrap">
     <video id="cam" playsinline muted></video>
+    <span class="pill" id="camSrcPill" hidden style="position:absolute;top:78px;left:10px"></span>
     <span class="pill" id="camPill">Camera off</span>
     <span class="pill" id="camLvl" style="position:absolute;top:44px;left:10px">Level 0 · All clear</span>
     <span class="pill buf" id="bufPill" hidden></span>
@@ -174,6 +177,7 @@ button.btn.on{background:var(--ink);color:#0d1014}
     <button class="btn ghost" id="saveBufBtn" disabled>Save last clip</button>
   </div>
   <p class="note">The camera also turns on the listening monitor, so code phrases, voice tone and threat phrases keep working. Keep the app open on screen: iPhones pause the camera when you switch apps.</p>
+  <p class="note">Smart glasses and outside cameras: pick them under Camera. Sound still comes from your phone. If an outside camera drops out, Dark Alley switches to the phone camera on its own and keeps recording. "Glasses demo" is a test that sends the phone camera through the same path real glasses will use.</p>
 </section>
 
 <!-- CONTACTS -->
