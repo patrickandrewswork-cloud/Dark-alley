@@ -447,6 +447,7 @@ async function stopNativeSpeech() { try { await NATIVE.stop(); } catch {} native
 let rec = null, micStream = null, audioRec = null, videoRec = null, actx = null, shoutTimer = null, wake = null;
 
 async function getMic() {
+  if (NATIVE) return null;   // the native listener owns the mic in the iPhone app
   if (micStream && micStream.active) return micStream;
   if (rideStream && rideStream.getAudioTracks().length) return rideStream;
   try { micStream = await navigator.mediaDevices.getUserMedia({ audio: true }); return micStream; }
@@ -615,13 +616,15 @@ function visPill(t) { const el = $('visPill'); el.hidden = !t; el.textContent = 
 function loadVision() {
   if (VIS.loading) return VIS.loading;
   VIS.loading = (async () => {
+    crumb('vision');
     try { await loadScript(TF_LOCAL); await loadScript(COCO_LOCAL); }
     catch { await loadScript(TF_URL); await loadScript(COCO_URL); }
     try { await window.tf.ready(); window.tf.env().set('WEBGL_DELETE_TEXTURE_THRESHOLD', 0); } catch {}
     let det;
     try { det = await window.cocoSsd.load({ base: 'lite_mobilenet_v2', modelUrl: MODEL_LOCAL }); }
     catch { det = await window.cocoSsd.load({ base: 'lite_mobilenet_v2' }); }
-    VIS.det = det;
+    try { const c = document.createElement('canvas'); c.width = c.height = 64; await det.detect(c); } catch {}   // first run builds the GPU programs
+    VIS.det = det; if (localStorage.daCrumb === 'vision') crumb('');
     return det;
   })();
   VIS.loading.catch(() => { VIS.loading = null; });
@@ -629,6 +632,7 @@ function loadVision() {
 }
 async function startVision(video) {
   if (!S.vision) return;
+  crumb('vision'); setTimeout(() => { if (localStorage.daCrumb === 'vision') crumb(''); }, 20000);
   const run = ++VIS.run;
   try {
     if (!VIS.det) visPill('Video AI getting ready…');
@@ -644,6 +648,15 @@ async function startVision(video) {
       busy = false;
     }, 700);
   } catch (e) { if (run === VIS.run) visPill('Video AI unavailable'); log('info', 'Video AI could not start: ' + e.message); }
+}
+// Crash guard: remember the step in progress. If the app restarts in the middle of it, the
+// next launch says so and, for the video AI, turns it off so the camera still works.
+function crumb(step) { try { if (step) localStorage.daCrumb = step; else localStorage.removeItem('daCrumb'); } catch {} }
+function checkCrumb() {
+  let c = ''; try { c = localStorage.daCrumb || ''; localStorage.removeItem('daCrumb'); } catch {}
+  if (!c) return;
+  if (c === 'vision' && S.vision) { S.vision = false; save(); $('sVision').checked = false; log('info', 'The app restarted while the video AI was starting, so the video AI is turned off for now. The camera and listening still work. You can turn it back on in Settings.'); }
+  else log('info', `The app restarted while starting the ${c}. Please tell Claude.`);
 }
 function stopVision() { VIS.run++; clearInterval(VIS.timer); VIS.timer = null; VIS.text = ''; visPill(''); }
 function seeFrame(preds, area) {
@@ -714,7 +727,9 @@ function frameStream(tag) {
   };
 }
 async function phoneVideo(withAudio) {
-  return navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: withAudio });
+  // In the iPhone app the native listener owns the microphone. Opening it a second time from the
+  // web view fights over the mic and can crash the page, so there the camera opens without sound.
+  return navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: withAudio && !NATIVE });
 }
 // Opens a camera. Returns { video: MediaStream with one video track, stop(), lost: () => bool }.
 async function openSource(id) {
@@ -802,12 +817,13 @@ function showView(v) {
   scrollTo(0, 0);
 }
 async function startRide() {
+  crumb('camera');
   const want = S.camSrc || 'phone';
   try {
     if (want === 'phone') { rideStream = await phoneVideo(true); const s = rideStream; CAMS.cur = { id: 'phone', video: s, stop: () => s.getVideoTracks().forEach(t => t.stop()), lost: () => false }; }
     else {
       let mic = null;
-      try { mic = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) { log('info', 'Microphone was blocked: ' + e.message); }
+      if (!NATIVE) try { mic = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) { log('info', 'Microphone was blocked: ' + e.message); }
       rideStream = mic || new MediaStream();
       try { await useSource(want); log('info', `Camera: ${srcName(want)}.`); }
       catch (e) { log('info', `${srcName(want)} could not start (${e.message}). Using the phone camera instead.`); await useSource('phone'); }
@@ -821,6 +837,7 @@ async function startRide() {
   $('rideBtn').textContent = 'Stop ' + (mode ? MODES[mode].title : 'camera'); $('saveBufBtn').disabled = false;
   $('camPill').textContent = 'Camera on'; $('camPill').className = 'pill live';
   log('info', `${mode ? MODES[mode].title : 'Camera'} started. Rolling video buffer on.`);
+  crumb('');
   startVision(v);
   if (!ST.listening) await startMonitor(); else if (S.announce && mode === 'ride') speak(S.announceText);
   renderBuf();
@@ -1007,6 +1024,7 @@ $('envWarn').innerHTML = warn.map(w => `<div class="warn">${esc(w)}</div>`).join
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 
+checkCrumb();
 renderDial(); renderContacts(); renderServer(); renderPhrases(); renderLog(); renderClips(); listCameras();
-if (S.vision) setTimeout(() => loadVision().catch(() => {}), 500);   // get the video AI ready before the camera opens
+if (S.vision) setTimeout(() => loadVision().catch(() => crumb('')), 500);   // get the video AI ready before the camera opens
 }
